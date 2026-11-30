@@ -9,7 +9,7 @@
 
     <ItemGroup>
 
-        <PackageReference Include="ioxide" Version="0.30.660" />
+        <PackageReference Include="ioxide" Version="0.31.665" />
 
     </ItemGroup>
 
