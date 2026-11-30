@@ -46,7 +46,7 @@ internal static class Http3Driver
             mapped.Apply(server, endPoint, request.Method, request.Path, request.Authority,
                 request.HasBody, body.ReadAsync, remoteAddress: null, HttpProtocol.Http3, secure: true);
 
-            await StreamedDriver.DispatchAsync(server, mapped, new Writer(writer), headRequest, "HTTP/3");
+            await StreamedDriver.DispatchAsync(server, mapped, new Writer(writer), headRequest, "HTTP/3", Reactor.Current);
         }
         finally
         {
