@@ -77,7 +77,7 @@ internal static partial class TcpDriver
         {
             try
             {
-                await Http2Driver.RunAsync(server, endPoint, pipe, http2Options, remoteAddress, endPoint.Secure);
+                await Http2Driver.RunAsync(server, endPoint, pipe, http2Options, remoteAddress, endPoint.Secure, conn.RingHost);
             }
             finally
             {

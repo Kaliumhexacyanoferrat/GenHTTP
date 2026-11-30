@@ -7,6 +7,8 @@ using GenHTTP.Api.Protocol;
 
 using ioxide.http2;
 
+using IoRingHost = ioxide.IRingHost;
+
 using GenHTTP.Engine.Ioxide.Protocol.Requests;
 using GenHTTP.Engine.Ioxide.Protocol.Responses;
 
@@ -19,14 +21,15 @@ internal static class Http2Driver
 
     // Runs one HTTP/2 connection, dispatching each stream as soon as its headers are in. Taking the
     // body reader is what makes ioxide stream the request body instead of assembling it first.
+    // The response is written on the connection's host, which follows the connection wherever it is.
     internal static Task RunAsync(IServer server, IEndPoint endPoint, IDuplexPipe pipe, Http2Options options,
-        IPAddress? remoteAddress, bool secure)
+        IPAddress? remoteAddress, bool secure, IoRingHost host)
         => new Http2Connection(pipe, options)
-            .RunAsync((request, body, writer) => DispatchAsync(server, endPoint, request, body, writer, remoteAddress, secure));
+            .RunAsync((request, body, writer) => DispatchAsync(server, endPoint, request, body, writer, remoteAddress, secure, host));
 
     // Maps one stream's request, and runs it through the dispatch HTTP/2 and HTTP/3 share.
     private static async ValueTask DispatchAsync(IServer server, IEndPoint endPoint, Http2Request request,
-        Http2BodyReader body, Http2ResponseWriter writer, IPAddress? remoteAddress, bool secure)
+        Http2BodyReader body, Http2ResponseWriter writer, IPAddress? remoteAddress, bool secure, IoRingHost host)
     {
         StreamedRequest? mapped = null;
 
@@ -45,7 +48,7 @@ internal static class Http2Driver
             mapped.Apply(server, endPoint, request.Method, request.Path, request.Authority,
                 request.HasBody, body.ReadAsync, remoteAddress, HttpProtocol.Http2, secure);
 
-            await StreamedDriver.DispatchAsync(server, mapped, new Writer(writer), headRequest, "HTTP/2");
+            await StreamedDriver.DispatchAsync(server, mapped, new Writer(writer), headRequest, "HTTP/2", host);
         }
         finally
         {

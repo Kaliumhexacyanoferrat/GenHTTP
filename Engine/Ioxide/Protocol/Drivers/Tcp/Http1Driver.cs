@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using Connection = GenHTTP.Api.Protocol.Connection;
 using IoConnection = ioxide.TcpConnection;
 using IoReactor = ioxide.Reactor;
+using IoRingHost = ioxide.IRingHost;
 using ReactorSwitch = ioxide.ReactorSwitch;
 using GenHTTP.Engine.Ioxide.Protocol.Responses;
 
@@ -48,10 +49,8 @@ internal static class Http1Driver
         var request = RentRequest();
         var into = request.Source;
 
-        var reactorThreadId = Environment.CurrentManagedThreadId;
-
-        // Taken here, on the reactor: the handler may come back on another thread.
-        var reactor = IoReactor.Current;
+        // The reactor serving the connection, also once it has moved to another one: the handler may come back on any thread.
+        var host = conn.RingHost;
 
         try
         {
@@ -63,7 +62,7 @@ internal static class Http1Driver
                 if (!dataRemaining)
                 {
                     readResult = await reader.ReadAsync();
-                    WarnIfThreadHopped(server, reactorThreadId, "after-read");
+                    WarnIfThreadHopped(server, "after-read");
                 }
 
                 dataRemaining = false;
@@ -82,8 +81,8 @@ internal static class Http1Driver
 
                 request.Apply(server, endPoint, reader, buffer.Start, remoteAddress, null, writer);
 
-                var keepAlive = await HandleRequestAsync(server, writer, request, reactor, fileConnection);
-                WarnIfThreadHopped(server, reactorThreadId, "after-handle");
+                var keepAlive = await HandleRequestAsync(server, writer, request, host, fileConnection);
+                WarnIfThreadHopped(server, "after-handle");
 
                 if (!keepAlive || !await request.FinishAsync())
                 {
@@ -119,7 +118,7 @@ internal static class Http1Driver
         }
         finally
         {
-            WarnIfThreadHopped(server, reactorThreadId, "before-return");
+            WarnIfThreadHopped(server, "before-return");
 
             await TcpDriver.CloseAsync(pipe, conn);
 
@@ -162,7 +161,7 @@ internal static class Http1Driver
     }
 
     // Runs one request through the handler chain and writes the response; returns whether the connection lives on.
-    private static async ValueTask<bool> HandleRequestAsync(IServer server, PipeWriter writer, Request request, IoReactor? reactor,
+    private static async ValueTask<bool> HandleRequestAsync(IServer server, PipeWriter writer, Request request, IoRingHost host,
         IoConnection? fileConnection)
     {
         var header = request.Header;
@@ -186,7 +185,7 @@ internal static class Http1Driver
 
         // A handler that awaited something other than ioxide resumes on the thread that completed it, and the
         // response, with the thread-statics it reads, has to be written on the reactor.
-        await new ReactorSwitch(reactor);
+        await new ReactorSwitch(host);
 
         var closeRequested = response.Mode is Connection.Close or Connection.Upgrade;
 
@@ -214,12 +213,11 @@ internal static class Http1Driver
 
     private static int _hopWarned;
 
-    // Warns once per process if a continuation resumed off the reactor thread the request pool assumes.
-    private static void WarnIfThreadHopped(IServer server, int reactorThreadId, string phase)
+    // Warns once per process if a continuation resumed on a thread that runs no reactor, whose request pool is not a
+    // reactor's. Another reactor's thread is fine: the connection may have moved there.
+    private static void WarnIfThreadHopped(IServer server, string phase)
     {
-        var now = Environment.CurrentManagedThreadId;
-
-        if (now == reactorThreadId || _hopWarned != 0)
+        if (IoReactor.Current != null || _hopWarned != 0)
         {
             return;
         }
@@ -227,8 +225,8 @@ internal static class Http1Driver
         if (Interlocked.Exchange(ref _hopWarned, 1) == 0)
         {
             server.Logging.CreateLogger("GenHTTP.Engine.Ioxide.Protocol.Drivers.Tcp.Http1Driver")
-                  .LogWarning("Thread hop detected: reactor={ReactorThreadId} now={CurrentThreadId} phase={Phase}. " +
-                              "The [ThreadStatic] Request pool assumes reactor affinity; pooling degrades under work-stealing. (warns once)", reactorThreadId, now, phase);
+                  .LogWarning("Thread hop detected: thread {CurrentThreadId} runs no reactor, phase={Phase}. " +
+                              "The [ThreadStatic] Request pool assumes reactor affinity; pooling degrades under work-stealing. (warns once)", Environment.CurrentManagedThreadId, phase);
         }
     }
 }
