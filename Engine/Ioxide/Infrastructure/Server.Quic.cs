@@ -85,6 +85,7 @@ public sealed partial class Server
             Quic = new QuicOptions
             {
                 Port = quicEndPoint.Port,
+                Address = _address,
                 ConnectionFactory = _quicEngine.CreateFactory(),
 
                 ReadTimeoutMs = _engineOptions.Quic.ReadTimeoutMs,
