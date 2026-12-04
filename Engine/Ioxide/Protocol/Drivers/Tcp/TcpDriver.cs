@@ -44,7 +44,6 @@ internal static partial class TcpDriver
             {
                 if (!IoxideReactor.Current.GetService<TcpTlsRegistry>().TryFor(conn.ListenerPort, out var service))
                 {
-                    conn.DecRef();
                     return;
                 }
 
@@ -57,7 +56,6 @@ internal static partial class TcpDriver
         }
         catch
         {
-            conn.DecRef();
             return;
         }
 
@@ -81,7 +79,7 @@ internal static partial class TcpDriver
             }
             finally
             {
-                await CloseAsync(pipe, conn);
+                await CloseAsync(pipe);
             }
 
             return;
@@ -89,7 +87,7 @@ internal static partial class TcpDriver
 
         if (!http1)
         {
-            await CloseAsync(pipe, conn);
+            await CloseAsync(pipe);
             return;
         }
 
@@ -161,10 +159,10 @@ internal static partial class TcpDriver
         }
     }
 
-    // Completes both halves of the pipe, then drops the connection's reference. The release is what
-    // FINs the socket - once any send still in flight is out, and never on a descriptor the reactor
-    // has already closed.
-    internal static async ValueTask CloseAsync(IDuplexPipe pipe, IoConnection conn)
+    // Completes both halves of the pipe. The reactor lets go of the connection once the handler returns,
+    // which is what FINs the socket - once any send still in flight is out, and never on a descriptor
+    // the reactor has already closed.
+    internal static async ValueTask CloseAsync(IDuplexPipe pipe)
     {
         await pipe.Input.CompleteAsync();
         await pipe.Output.CompleteAsync();
@@ -173,8 +171,6 @@ internal static partial class TcpDriver
         {
             await disposable.DisposeAsync(); // tears down a TLS transport (stops the decrypt pump, close_notify)
         }
-
-        conn.DecRef();
     }
 
     // The peer's address straight from the socket, since ioxide exposes the fd but not the address.

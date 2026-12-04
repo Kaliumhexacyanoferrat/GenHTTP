@@ -120,7 +120,7 @@ internal static class Http1Driver
         {
             WarnIfThreadHopped(server, "before-return");
 
-            await TcpDriver.CloseAsync(pipe, conn);
+            await TcpDriver.CloseAsync(pipe);
 
             ReturnRequest(request);
         }

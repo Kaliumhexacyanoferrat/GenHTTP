@@ -76,8 +76,8 @@ internal sealed class IoxideAssetContent(StaticAssets assets, string path, long 
 
     private static async ValueTask WriteFromDisk(IResponseSink sink, int fd, long len)
     {
-        var readers = RentPool();
-        var reader = await readers.RentAsync();
+        EnsurePool();
+        var reader = await RingPool<AssetReader>.RentAsync();
 
         try
         {
@@ -98,23 +98,23 @@ internal sealed class IoxideAssetContent(StaticAssets assets, string path, long 
         }
         finally
         {
-            readers.Return(reader);
+            RingPool<AssetReader>.Return(reader);
         }
     }
 
-    // The AssetReader pool is per-reactor; ioxide's GetService throws if absent, so create-and-self-
-    // register on first use on this reactor.
-    private static RingPool<AssetReader> RentPool()
+    // The AssetReader pool is per-reactor, and a rent on a reactor without one throws: ioxide's
+    // GetService throws if it is absent, so create-and-self-register on first use on this reactor.
+    private static void EnsurePool()
     {
         var reactor = IoxideReactor.Current;
 
         try
         {
-            return reactor.GetService<RingPool<AssetReader>>();
+            reactor.GetService<RingPool<AssetReader>>();
         }
         catch (InvalidOperationException)
         {
-            return AssetReader.CreatePool(reactor, readers: 4, bufferBytes: 1 << 20);
+            AssetReader.CreatePool(reactor, readers: 4, bufferBytes: 1 << 20);
         }
     }
 
