@@ -225,7 +225,7 @@ public sealed class StreamedResponseEndTests
 
     private sealed class RunningServer(IServerHost host, ushort port, Version version) : IAsyncDisposable
     {
-        public string Url => version == HttpVersion.Version30 ? $"https://localhost:{port}/" : $"http://localhost:{port}/";
+        public string Url => version == HttpVersion.Version30 ? $"https://127.0.0.1:{port}/" : $"http://127.0.0.1:{port}/";
 
         public HttpClient CreateClient()
         {
