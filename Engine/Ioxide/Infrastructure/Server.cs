@@ -149,7 +149,7 @@ public sealed partial class Server : IServer
                         _logger.LogDebug(e, "Reactor {Reactor} could not start either", capturedIndex);
                     }
                 },
-                TcpHandle = (_, tcpConnection) =>
+                TcpHandle = tcpConnection =>
                 {
                     EndPoint endPoint = EndPointFor(tcpConnection.ListenerPort);
 
@@ -157,7 +157,7 @@ public sealed partial class Server : IServer
                 },
 
                 QuicHandle = _quicEngine is not null
-                    ? (_, quicConnection) => Http3Driver.RunAsync(this, _quicEndPoint!, quicConnection, _h3Options!)
+                    ? quicConnection => Http3Driver.RunAsync(this, _quicEndPoint!, quicConnection, _h3Options!)
                     : null
             };
         }
