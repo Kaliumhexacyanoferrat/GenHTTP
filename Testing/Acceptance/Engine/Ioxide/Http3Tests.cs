@@ -53,7 +53,7 @@ public sealed class Http3Tests
                 DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
 
-            using var response = await client.GetAsync($"https://localhost:{port}/ok");
+            using var response = await client.GetAsync($"https://127.0.0.1:{port}/ok");
 
             Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
             Assert.AreEqual(HttpVersion.Version30, response.Version);
@@ -155,7 +155,7 @@ public sealed class Http3Tests
                     DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
                 };
 
-                using var response = await client.GetAsync($"https://localhost:{port}/ok");
+                using var response = await client.GetAsync($"https://127.0.0.1:{port}/ok");
 
                 Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, $"HTTP/{version} was not served");
                 Assert.AreEqual(version, response.Version);
@@ -226,7 +226,7 @@ public sealed class Http3Tests
 
             using var content = new UnknownLengthContent(payload);
 
-            using var response = await client.PostAsync($"https://localhost:{port}/", content);
+            using var response = await client.PostAsync($"https://127.0.0.1:{port}/", content);
 
             Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
             Assert.AreEqual(HttpVersion.Version30, response.Version);

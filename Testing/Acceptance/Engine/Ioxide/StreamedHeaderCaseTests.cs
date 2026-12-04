@@ -96,7 +96,7 @@ public sealed class StreamedHeaderCaseTests
 
             var scheme = secure ? "https" : "http";
 
-            using var response = await client.GetAsync($"{scheme}://localhost:{port}/file");
+            using var response = await client.GetAsync($"{scheme}://127.0.0.1:{port}/file");
 
             Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
             Assert.AreEqual(version, response.Version);
