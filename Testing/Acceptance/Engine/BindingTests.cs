@@ -54,6 +54,19 @@ public class BindingTests
 
     [TestMethod]
     [MultiEngineTest]
+    public async Task TestLoopbackBindingIsNotReachableOnOtherAddresses(ServerEngine engine)
+    {
+        await using var runner = await RunWith(IPAddress.Loopback, true, engine);
+
+        Assert.IsTrue(await CanConnectAsync(IPAddress.Loopback, runner.Port));
+
+        // another address of this machine (all of 127.0.0.0/8 is loopback on Linux), which a listener
+        // bound to 127.0.0.1 does not accept on - unlike one bound to every interface
+        Assert.IsFalse(await CanConnectAsync(IPAddress.Parse("127.0.0.2"), runner.Port), "the port is open on more than the bound address");
+    }
+
+    [TestMethod]
+    [MultiEngineTest]
     public async Task TestDualStackByDefault(ServerEngine engine)
     {
         await using var runner = await TestHost.RunAsync(Layout.Create());

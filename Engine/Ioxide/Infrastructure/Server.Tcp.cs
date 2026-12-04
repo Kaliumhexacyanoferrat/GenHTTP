@@ -30,6 +30,7 @@ public sealed partial class Server
         {
             Port = _tcpPorts[0],
             ExtraPorts = _tcpPorts[1..],
+            Address = _address,
 
             ListenBacklog = _engineOptions.Tcp.ListenBacklog,
             WriteSlabSize = _engineOptions.Tcp.WriteSlabSize,

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using IPAddress = System.Net.IPAddress;
 using GenHTTP.Api.Content;
 using GenHTTP.Api.Infrastructure;
 using GenHTTP.Api.Ioxide;
@@ -21,6 +22,8 @@ public sealed partial class Server : IServer
     private readonly EndPoint[] _endPoints;
 
     private readonly bool _dualStack;
+
+    private readonly IPAddress? _address;
 
     private readonly Action<Reactor>? _onReactorStart;
 
@@ -71,6 +74,7 @@ public sealed partial class Server : IServer
         _logger = serverConfiguration.Logging.CreateLogger<Server>();
         _endPoints = MapEndPoints(serverConfiguration);
         _dualStack = _endPoints[0].DualStack;
+        _address = ListenAddress(_endPoints[0]);
 
         _tcpPorts = ResolveTcpPorts();
         _h2Options = CreateHttp2Options();
@@ -234,8 +238,24 @@ public sealed partial class Server : IServer
                 + $"(port {mapped[0].Port}, DualStack = {dualStack}). These ask for the other: {string.Join(", ", disagreeing)}.");
         }
 
+        var address = ListenAddress(mapped[0]);
+
+        if (mapped.Any(e => !Equals(ListenAddress(e), address)))
+        {
+            var disagreeing = mapped.Where(e => !Equals(ListenAddress(e), address)).Select(e => e.Port);
+
+            throw new NotSupportedException(
+                $"The ioxide engine binds every endpoint to one address, taken from the first one bound "
+                + $"(port {mapped[0].Port}, {address?.ToString() ?? "any address"}). These name another: {string.Join(", ", disagreeing)}.");
+        }
+
         return mapped;
     }
+
+    // The address ioxide binds for an endpoint. None for any IPv4 address, so that the dual-stack mode picks 0.0.0.0 or
+    // ::, as the other engines do with IPAddress.Any; the binding's own address otherwise.
+    private static IPAddress? ListenAddress(EndPoint endPoint)
+        => endPoint.Address is null || endPoint.Address.Equals(IPAddress.Any) ? null : endPoint.Address;
 
     // The engine-wide configuration, plus whichever listeners the bindings call for.
     private ServerConfig BuildServerConfig()
