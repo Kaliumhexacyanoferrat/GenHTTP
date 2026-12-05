@@ -1,13 +1,21 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Text;
 
 using GenHTTP.Api.Infrastructure;
+
+using GenHTTP.Engine.Ioxide;
 
 using GenHTTP.Modules.Compression.Algorithms;
 using GenHTTP.Modules.Files;
 
 using GenHTTP.Testing.Acceptance.Engine;
+using GenHTTP.Testing.Acceptance.Engine.Ioxide;
 using GenHTTP.Testing.Acceptance.Utilities;
+
+using IoxideHost = GenHTTP.Engine.Ioxide.Host;
 
 namespace GenHTTP.Testing.Acceptance.Modules.Files;
 
@@ -214,6 +222,63 @@ public sealed class IoxideFilesTests
     }
 
     [TestMethod]
+    public async Task TestSlowDownloadsOverTlsDoNotHoldUpOtherFiles()
+    {
+        if (!Engines.IoxideEnabled()) return;
+
+        // Over TLS in BoringSSL a file is read through the reactor's pool of asset readers, and a download holds its
+        // reader until its last flush (MDA2AV/ioxide#720). One reactor, so the stalled downloads share its pool with
+        // the request that has to get through.
+        var dir = Directory.CreateTempSubdirectory();
+
+        await File.WriteAllBytesAsync(Path.Combine(dir.FullName, "large.bin"), new byte[8 * 1024 * 1024]);
+        await File.WriteAllTextAsync(Path.Combine(dir.FullName, "small.txt"), "small");
+
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var options = new EngineOptions { Reactor = new ReactorOptions { ReactorCount = 1 } };
+
+        var server = IoxideHost.Create(options: options)
+                               .Handler(Assets.From(dir.FullName))
+                               .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key));
+
+        await server.StartAsync();
+
+        var stalled = new List<IDisposable>();
+
+        try
+        {
+            for (var i = 0; i < 4; i++)
+            {
+                stalled.Add(await StartStalledDownloadAsync(port, "/large.bin"));
+            }
+
+            using var handler = new SocketsHttpHandler
+            {
+                SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true }
+            };
+
+            using var client = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromSeconds(5)
+            };
+
+            Assert.AreEqual("small", await client.GetStringAsync($"https://localhost:{port}/small.txt"));
+        }
+        finally
+        {
+            foreach (var download in stalled)
+            {
+                download.Dispose();
+            }
+
+            await server.StopAsync();
+        }
+    }
+
+    [TestMethod]
     public async Task TestChangedFileServesUpdatedContent()
     {
         if (!Engines.IoxideEnabled()) return;
@@ -340,6 +405,52 @@ public sealed class IoxideFilesTests
         await using var host = await TestHost.RunAsync(handler, engine: ServerEngine.Ioxide);
 
         await logic(host);
+    }
+
+    // Asks for the file over TLS with a small receive window, reads until the head is in - so the body is on its
+    // way - and stops reading.
+    private static async Task<IDisposable> StartStalledDownloadAsync(ushort port, string path)
+    {
+        var client = new TcpClient
+        {
+            ReceiveBufferSize = 4096
+        };
+
+        await client.ConnectAsync(IPAddress.Loopback, port);
+
+        var tls = new SslStream(client.GetStream(), false, (_, _, _, _) => true);
+
+        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost" });
+
+        await tls.WriteAsync(Encoding.ASCII.GetBytes($"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+        await tls.FlushAsync();
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var buffer = new byte[1024];
+        var head = new StringBuilder();
+
+        while (!head.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+        {
+            var read = await tls.ReadAsync(buffer, timeout.Token);
+
+            Assert.AreNotEqual(0, read, "The download ended before its head was in");
+
+            head.Append(Encoding.ASCII.GetString(buffer, 0, read));
+        }
+
+        Assert.IsTrue(head.ToString().StartsWith("HTTP/1.1 200", StringComparison.Ordinal), head.ToString());
+
+        return new StalledDownload(client, tls);
+    }
+
+    private sealed class StalledDownload(TcpClient client, SslStream tls) : IDisposable
+    {
+        public void Dispose()
+        {
+            tls.Dispose();
+            client.Dispose();
+        }
     }
 
 }
