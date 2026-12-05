@@ -13,12 +13,12 @@ namespace GenHTTP.Engine.Ioxide.Protocol.Sinks;
 /// <see cref="Http1Sink"/> on a connection whose writer is its own write buffer, in cleartext or with kernel TLS: a
 /// file is read off the ring straight into that buffer, after the headers, so its bytes are never copied.
 /// </summary>
-internal sealed class Http1FileSink(PipeWriter writer, IoConnection connection) : IResponseSink, IIoxideFileSink
+/// <remarks>
+/// ReadFileAsync grows the write buffer to whatever it is asked for, so a file is read one piece at a time, sized by
+/// the engine to leave room in the buffer for the status line and headers ahead of the first.
+/// </remarks>
+internal sealed class Http1FileSink(PipeWriter writer, IoConnection connection, int piece) : IResponseSink, IIoxideFileSink
 {
-    // ReadFileAsync grows the write buffer to whatever it is asked for, so each read stays well under its default
-    // 16 KiB, leaving room for the status line and headers ahead of the first.
-    private const int Chunk = 12 * 1024;
-
     private Stream? _stream;
 
     public IBufferWriter<byte> Writer => writer;
@@ -31,7 +31,7 @@ internal sealed class Http1FileSink(PipeWriter writer, IoConnection connection) 
 
         while (offset < end)
         {
-            var read = await connection.ReadFileAsync(fd, (int)Math.Min(end - offset, Chunk), offset);
+            var read = await connection.ReadFileAsync(fd, (int)Math.Min(end - offset, piece), offset);
 
             if (read <= 0)
             {

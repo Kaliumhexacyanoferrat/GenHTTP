@@ -31,7 +31,7 @@ internal static partial class TcpDriver
     private static readonly ReadOnlyMemory<byte> Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"u8.ToArray();
 
     // Takes an accepted connection through TLS if the port has it, then hands it to whichever protocol it turns out to speak.
-    internal static async Task HandleAsync(IServer server, IEndPoint endPoint, IoConnection conn, Http2Options http2Options,
+    internal static async Task HandleAsync(IServer server, IEndPoint endPoint, IoConnection conn, Http2Options http2Options, int filePiece,
         HttpProtocols httpProtocols = HttpProtocols.Http1)
     {
         IDuplexPipe pipe;
@@ -91,7 +91,7 @@ internal static partial class TcpDriver
             return;
         }
 
-        await Http1Driver.RunAsync(server, endPoint, pipe, conn, remoteAddress);
+        await Http1Driver.RunAsync(server, endPoint, pipe, conn, remoteAddress, filePiece);
     }
 
     // Runs the handshake, lets the application have its say on the peer, and reports what ALPN settled on.

@@ -38,7 +38,8 @@ internal static class Http1Driver
     private const int MaxPooledRequests = 1024;
 
     // Serves requests off one connection until the client closes it, keep-alive says no, or the server stops.
-    internal static async Task RunAsync(IServer server, IEndPoint endPoint, IDuplexPipe pipe, IoConnection conn, IPAddress? remoteAddress)
+    internal static async Task RunAsync(IServer server, IEndPoint endPoint, IDuplexPipe pipe, IoConnection conn, IPAddress? remoteAddress,
+        int filePiece)
     {
         var reader = pipe.Input;
         var writer = pipe.Output;
@@ -81,7 +82,7 @@ internal static class Http1Driver
 
                 request.Apply(server, endPoint, reader, buffer.Start, remoteAddress, null, writer);
 
-                var keepAlive = await HandleRequestAsync(server, writer, request, host, fileConnection);
+                var keepAlive = await HandleRequestAsync(server, writer, request, host, fileConnection, filePiece);
                 WarnIfThreadHopped(server, "after-handle");
 
                 if (!keepAlive || !await request.FinishAsync())
@@ -162,7 +163,7 @@ internal static class Http1Driver
 
     // Runs one request through the handler chain and writes the response; returns whether the connection lives on.
     private static async ValueTask<bool> HandleRequestAsync(IServer server, PipeWriter writer, Request request, IoRingHost host,
-        IoConnection? fileConnection)
+        IoConnection? fileConnection, int filePiece)
     {
         var header = request.Header;
 
@@ -189,7 +190,7 @@ internal static class Http1Driver
 
         var closeRequested = response.Mode is Connection.Close or Connection.Upgrade;
 
-        await Http1Responder.WriteAsync(writer, request, response, keepAliveRequested && !closeRequested, headRequest, fileConnection);
+        await Http1Responder.WriteAsync(writer, request, response, keepAliveRequested && !closeRequested, headRequest, fileConnection, filePiece);
 
         return keepAliveRequested && !closeRequested;
     }

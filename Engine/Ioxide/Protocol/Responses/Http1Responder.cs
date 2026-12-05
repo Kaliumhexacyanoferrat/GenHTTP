@@ -15,9 +15,9 @@ internal static class Http1Responder
     private static readonly byte[] ServerHeader = "Server: ioxide-genhttp\r\n"u8.ToArray();
 
     // Writes the status line and headers, and the body where the request is owed one. The connection is given when
-    // the writer is its own write buffer, so a file can be read straight into it.
+    // the writer is its own write buffer, so a file can be read straight into it, filePiece bytes before each flush.
     internal static async ValueTask WriteAsync(PipeWriter writer, Request? request, IResponse response, bool keepAlive, bool headRequest,
-        IoConnection? connection = null)
+        IoConnection? connection = null, int filePiece = 0)
     {
         ResponseSerializer.WriteHead(writer, request, response, keepAlive, ServerHeader, Http1DateHeader.Get(), isHttp10: false);
 
@@ -47,7 +47,7 @@ internal static class Http1Responder
             }
             else
             {
-                await content.WriteAsync(connection is null ? new Http1Sink(writer) : new Http1FileSink(writer, connection));
+                await content.WriteAsync(connection is null ? new Http1Sink(writer) : new Http1FileSink(writer, connection, filePiece));
             }
         }
         finally
