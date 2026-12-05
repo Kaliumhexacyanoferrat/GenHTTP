@@ -114,7 +114,9 @@ internal sealed class IoxideAssetContent(StaticAssets assets, string path, long 
         }
         catch (InvalidOperationException)
         {
-            AssetReader.CreatePool(reactor, readers: 4, bufferBytes: 1 << 20);
+            // A download holds its reader until its last flush, so a few clients that stop reading take a small pool
+            // and no file is served on this reactor any more (MDA2AV/ioxide#720). Many small readers, in the same 4 MiB.
+            AssetReader.CreatePool(reactor, readers: 32, bufferBytes: 128 * 1024);
         }
     }
 
