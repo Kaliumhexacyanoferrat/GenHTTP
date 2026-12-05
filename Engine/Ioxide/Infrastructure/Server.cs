@@ -78,6 +78,7 @@ public sealed partial class Server : IServer
 
         _tcpPorts = ResolveTcpPorts();
         _h2Options = CreateHttp2Options();
+        _filePiece = CreateFilePiece();
         _quicEndPoint = ResolveQuicEndPoint();
 
         EndPoints = new EndPointCollection(_endPoints);
@@ -120,6 +121,8 @@ public sealed partial class Server : IServer
                 {
                     IoxideReactor.Bind(_reactor_);
 
+                    _reactor_.AddService(_filePiece);
+
                     if (secureTcp)
                     {
                         StartTlsServices(_reactor_, capturedIndex, portsTlsOptions);
@@ -157,7 +160,7 @@ public sealed partial class Server : IServer
                 {
                     EndPoint endPoint = EndPointFor(tcpConnection.ListenerPort);
 
-                    return TcpDriver.HandleAsync(this, endPoint, tcpConnection, _h2Options, endPoint.Protocols);
+                    return TcpDriver.HandleAsync(this, endPoint, tcpConnection, _h2Options, _filePiece.Size, endPoint.Protocols);
                 },
 
                 QuicHandle = _quicEngine is not null

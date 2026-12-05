@@ -54,6 +54,13 @@ public sealed record TcpTransportOptions
 
     public int ListenBacklog { get; init; } = 1024;
 
+    /// <summary>
+    /// The size of each connection's write buffer.
+    /// </summary>
+    /// <remarks>
+    /// Static files go out in pieces of this size less 4 KiB, which leaves room for the status line and headers, and
+    /// of 4 KiB at least, with a flush after each.
+    /// </remarks>
     public int WriteSlabSize { get; init; } = 16 * 1024;
 
     public WriteOverflowStrategy WriteOverflow { get; init; } = WriteOverflowStrategy.Grow;

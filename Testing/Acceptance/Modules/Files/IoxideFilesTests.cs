@@ -222,6 +222,41 @@ public sealed class IoxideFilesTests
     }
 
     [TestMethod]
+    public async Task TestLargeFileIsServedWithASmallWriteSlab()
+    {
+        if (!Engines.IoxideEnabled()) return;
+
+        // A file goes out in pieces of the write slab less room for the headers, so a slab smaller than that room
+        // leaves the pieces at their minimum.
+        var dir = Directory.CreateTempSubdirectory();
+
+        var content = string.Concat(Enumerable.Repeat("0123456789", 30_000));
+
+        await File.WriteAllTextAsync(Path.Combine(dir.FullName, "large.txt"), content);
+
+        var port = (ushort)TestHost.NextPort();
+
+        var options = new EngineOptions { Tcp = new TcpTransportOptions { WriteSlabSize = 1024 } };
+
+        var server = IoxideHost.Create(options: options)
+                               .Handler(Assets.From(dir.FullName))
+                               .Bind(IPAddress.Loopback, port);
+
+        await server.StartAsync();
+
+        try
+        {
+            using var client = new HttpClient();
+
+            Assert.AreEqual(content, await client.GetStringAsync($"http://127.0.0.1:{port}/large.txt"));
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    [TestMethod]
     public async Task TestSlowDownloadsOverTlsDoNotHoldUpOtherFiles()
     {
         if (!Engines.IoxideEnabled()) return;

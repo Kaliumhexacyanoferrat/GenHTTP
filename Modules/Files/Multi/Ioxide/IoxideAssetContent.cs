@@ -10,8 +10,8 @@ using ioxide.file;
 namespace GenHTTP.Modules.Files.Multi;
 
 /// <summary>
-/// Writes one asset's body to the response sink, flush-disciplined so it never stages more than
-/// <see cref="Chunk"/> bytes into the ioxide write slab at once. Re-resolves the asset under its own
+/// Writes one asset's body to the response sink, flush-disciplined so it never stages more than one
+/// <see cref="IoxideFilePiece"/> into the ioxide write slab at once. Re-resolves the asset under its own
 /// lease, so nothing is held across an await.
 ///
 /// Where the sink is an <see cref="IIoxideFileSink"/> (HTTP/1.1 in cleartext, or with kernel TLS), the
@@ -22,9 +22,9 @@ namespace GenHTTP.Modules.Files.Multi;
 internal sealed class IoxideAssetContent(StaticAssets assets, string path, long length, ContentType contentType, ReadOnlyMemory<byte>? contentEncoding) : IResponseContent
 {
 
-    // Stay well under the default 16 KB slab, leaving room for the status + headers GenHTTP already
-    // staged before the body (the engine does not flush between them).
-    private const int Chunk = 12 * 1024;
+    // The piece for an engine that registers no IoxideFilePiece: well under the default 16 KB slab, leaving room for
+    // the status + headers GenHTTP already staged before the body (the engine does not flush between them).
+    private const int FallbackPiece = 12 * 1024;
 
     public ulong? Length => (ulong)length;
 
@@ -55,14 +55,14 @@ internal sealed class IoxideAssetContent(StaticAssets assets, string path, long 
         await WriteFromDisk(sink, asset.Fd, length);
     }
 
-    // Copy native memory to the sink in flushed <= Chunk slices; FlushAsync drains the slab to the socket.
-    private static async ValueTask WriteNative(IResponseSink sink, nint data, long len)
+    // Copy native memory to the sink in flushed <= piece slices; FlushAsync drains the slab to the socket.
+    private static async ValueTask WriteNative(IResponseSink sink, nint data, long len, int piece)
     {
         long sent = 0;
 
         while (sent < len)
         {
-            var n = (int)Math.Min(len - sent, Chunk);
+            var n = (int)Math.Min(len - sent, piece);
             WriteChunk(sink.Writer, data + (nint)sent, n);
             await sink.Stream.FlushAsync();
             sent += n;
@@ -77,6 +77,7 @@ internal sealed class IoxideAssetContent(StaticAssets assets, string path, long 
     private static async ValueTask WriteFromDisk(IResponseSink sink, int fd, long len)
     {
         EnsurePool();
+        var piece = Piece();
         var reader = await RingPool<AssetReader>.RentAsync();
 
         try
@@ -92,7 +93,7 @@ internal sealed class IoxideAssetContent(StaticAssets assets, string path, long 
                 }
 
                 var take = (int)Math.Min(read, len - offset);
-                await WriteNative(sink, reader.Buffer, take);
+                await WriteNative(sink, reader.Buffer, take, piece);
                 offset += take;
             }
         }
@@ -117,6 +118,20 @@ internal sealed class IoxideAssetContent(StaticAssets assets, string path, long 
             // A download holds its reader until its last flush, so a few clients that stop reading take a small pool
             // and no file is served on this reactor any more (MDA2AV/ioxide#720). Many small readers, in the same 4 MiB.
             AssetReader.CreatePool(reactor, readers: 32, bufferBytes: 128 * 1024);
+        }
+    }
+
+    // The piece the engine sized from its write slab, or the fallback where it registered none (an older engine):
+    // GetService throws if it is absent.
+    private static int Piece()
+    {
+        try
+        {
+            return IoxideReactor.Current.GetService<IoxideFilePiece>().Size;
+        }
+        catch (InvalidOperationException)
+        {
+            return FallbackPiece;
         }
     }
 
