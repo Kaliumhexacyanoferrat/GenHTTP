@@ -14,8 +14,9 @@ namespace GenHTTP.Modules.Files.Multi;
 /// <summary>
 /// Static-file strategy backed by ioxide.file's <see cref="StaticAssets"/> (an fd cache with baked
 /// native responses + statx-based revalidation). GenHTTP frames the status + headers; this writes the
-/// body via <see cref="IoxideAssetContent"/>, flushing every &lt;= 12 KB so it never stages more than a
-/// slab's worth. GET/HEAD only. Selected by <see cref="FileAssetsHandler"/> on the Ioxide engine.
+/// body via <see cref="IoxideAssetContent"/>, flushing after every piece the engine sizes from its write
+/// slab, so it never stages more than a slab's worth. GET/HEAD only. Selected by <see cref="FileAssetsHandler"/>
+/// on the Ioxide engine.
 /// </summary>
 internal sealed class IoxideFilesHandler : IHandler
 {
