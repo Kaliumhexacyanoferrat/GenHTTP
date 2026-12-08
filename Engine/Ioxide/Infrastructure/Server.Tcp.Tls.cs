@@ -36,7 +36,7 @@ public sealed partial class Server
 
                 CertificatesByHost = ResolveHostCertificates(endPoint.Hosts, port),
 
-                Alpn = endPoint.Protocols.HasFlag(HttpProtocols.Http2) ? ["h2", "http/1.1"] : ["http/1.1"],
+                Alpn = ResolveAlpn(endPoint.Protocols),
 
                 ClientCaPath = endPoint.ClientCaPath,
                 ClientCaPem = endPoint.ClientCaPem,
@@ -118,6 +118,16 @@ public sealed partial class Server
 
         return byHost.Count > 0 ? byHost : null;
     }
+
+    // What a port offers in ALPN, HTTP/2 first: only what it serves, so a client that offers none of it is told no
+    // protocol, rather than http/1.1 agreed and then HTTP/2 spoken to it.
+    private static string[] ResolveAlpn(HttpProtocols protocols)
+        => (protocols.HasFlag(HttpProtocols.Http1), protocols.HasFlag(HttpProtocols.Http2)) switch
+        {
+            (true, true) => ["h2", "http/1.1"],
+            (false, true) => ["h2"],
+            _ => ["http/1.1"],
+        };
 
     // The TLS floor for one endpoint, widening rather than throwing where SslProtocols asks for something BoringSSL cannot express.
     private TlsProtocolVersion ResolveMinProtocolVersion(SecureEndPoint endPoint)

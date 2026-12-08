@@ -1,6 +1,11 @@
 using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
 
 using GenHTTP.Api.Infrastructure;
+
+using GenHTTP.Engine.Ioxide;
+
 using GenHTTP.Modules.IO;
 using GenHTTP.Modules.Layouting;
 
@@ -9,8 +14,8 @@ using Host = GenHTTP.Engine.Ioxide.Host;
 namespace GenHTTP.Testing.Acceptance.Engine.Ioxide;
 
 /// <summary>
-/// Which protocol a cleartext port speaks, which is decided by the HTTP/2 connection preface rather
-/// than by ALPN.
+/// Which protocol a port speaks: over cleartext the HTTP/2 connection preface decides, over TLS what
+/// ALPN settles on.
 /// </summary>
 [TestClass]
 public sealed class ProtocolSelectionTests
@@ -76,6 +81,50 @@ public sealed class ProtocolSelectionTests
         {
             await server.StopAsync();
         }
+    }
+
+    [IoxideTestMethod]
+    public async Task TestSecureHttp2OnlyPortDoesNotAgreeToHttp1()
+    {
+        // ALPN offers what the port serves: a client that offers HTTP/1.1 alone is told no protocol, rather than
+        // http/1.1 agreed and then HTTP/2 spoken to it.
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var server = Build().Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key), httpProtocols: HttpProtocols.Http2);
+
+        await server.StartAsync();
+
+        try
+        {
+            Assert.AreEqual(SslApplicationProtocol.Http2, await NegotiateAsync(port, SslApplicationProtocol.Http2, SslApplicationProtocol.Http11));
+
+            Assert.AreEqual(default(SslApplicationProtocol), await NegotiateAsync(port, SslApplicationProtocol.Http11),
+                            "the port agreed to HTTP/1.1, which it does not serve");
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    /// <summary>The protocol ALPN settles on for a client that offers these.</summary>
+    private static async Task<SslApplicationProtocol> NegotiateAsync(ushort port, params SslApplicationProtocol[] offered)
+    {
+        using var client = new TcpClient();
+
+        await client.ConnectAsync(IPAddress.Loopback, port);
+
+        await using var tls = new SslStream(client.GetStream(), false, (_, _, _, _) => true);
+
+        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+        {
+            TargetHost = "localhost",
+            ApplicationProtocols = [.. offered],
+        });
+
+        return tls.NegotiatedApplicationProtocol;
     }
 
     /// <summary>Asks for exactly one version over cleartext, so h2 goes out as prior knowledge.</summary>
