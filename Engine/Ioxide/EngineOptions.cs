@@ -46,7 +46,8 @@ public sealed record TcpTransportOptions
     /// </summary>
     /// <remarks>
     /// Needs the kernel's <c>tls</c> module: without it the server's start fails, rather than every
-    /// connection after its handshake.
+    /// connection after its handshake. kTLS is TLS 1.3 only, so bind the secure ports with
+    /// <c>SslProtocols.Tls13</c>: a port that also allows TLS 1.2 fails the start.
     /// </remarks>
     public bool TxKernelTls { get; init; }
 
@@ -69,7 +70,41 @@ public sealed record TcpTransportOptions
 
     public bool ZeroCopySend { get; init; }
 
-    public int RecvQueueEntries { get; init; } = 64;
+    /// <summary>
+    /// How many deliveries each connection's receive queue holds, a power of two. Each holds one of the
+    /// reactor's receive buffers until the handler reads it.
+    /// </summary>
+    /// <remarks>
+    /// A handler that falls behind its client slows the client down: once <see cref="RecvQueuePauseAt"/>
+    /// deliveries are queued the connection stops receiving, and what the client sends waits in the kernel,
+    /// under TCP's flow control, until the handler has read the queue down to <see cref="RecvQueueResumeAt"/>.
+    /// What arrives as the receive stops is still queued, and a delivery the queue has no room for closes the
+    /// connection. A receive can bring about 100 deliveries at once, when it stops and when it starts again,
+    /// so leave that many entries past each threshold: the defaults leave 96 and 112.
+    ///
+    /// The queue is sized up front for every connection, pooled ones included, at about 24 bytes an entry.
+    /// The three options apply to the reactor's shared buffer ring only: with <see cref="ReactorOptions.Incremental"/>
+    /// a connection's queue is sized from its own ring, which cannot overflow it, and all three are ignored.
+    /// </remarks>
+    public int RecvQueueEntries { get; init; } = 128;
+
+    /// <summary>
+    /// The deliveries queued at which a connection stops receiving until its handler catches up
+    /// (see <see cref="RecvQueueEntries"/>).
+    /// </summary>
+    /// <remarks>
+    /// Above <see cref="RecvQueueResumeAt"/> and below <see cref="RecvQueueEntries"/>, or the server does not start.
+    /// </remarks>
+    public int RecvQueuePauseAt { get; init; } = 32;
+
+    /// <summary>
+    /// The deliveries queued at or under which a connection that stopped receiving receives again, as its
+    /// handler reads (see <see cref="RecvQueueEntries"/>).
+    /// </summary>
+    /// <remarks>
+    /// Above 0 and below <see cref="RecvQueuePauseAt"/>, or the server does not start.
+    /// </remarks>
+    public int RecvQueueResumeAt { get; init; } = 16;
 
     /// <summary>
     /// Close a connection that has waited this long on its client: a read parked, nothing

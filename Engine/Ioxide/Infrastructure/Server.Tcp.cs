@@ -52,6 +52,8 @@ public sealed partial class Server
             PoolMax = _engineOptions.Tcp.PoolMax,
             ZeroCopySend = _engineOptions.Tcp.ZeroCopySend,
             RecvQueueEntries = _engineOptions.Tcp.RecvQueueEntries,
+            RecvQueuePauseAt = _engineOptions.Tcp.RecvQueuePauseAt,
+            RecvQueueResumeAt = _engineOptions.Tcp.RecvQueueResumeAt,
 
             // Set explicitly, because ioxide defaults both to 60s and this listener carries
             // upgraded connections too - inheriting that would start closing idle websockets.

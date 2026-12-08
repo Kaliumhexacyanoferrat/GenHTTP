@@ -109,6 +109,25 @@ public sealed class ReactorStartupTests
         await server.StopAsync();
     }
 
+    [IoxideTestMethod]
+    public async Task TestReceiveQueueThresholdsTheReactorCannotRunWithAreRefused()
+    {
+        // ioxide wants 0 < RecvQueueResumeAt < RecvQueuePauseAt < RecvQueueEntries, so each of these fails the start
+        // only if the engine passes it on: a pause at the 128 entries of the default queue, and a resume at the
+        // default pause of 32.
+        await AssertStartRefusedAsync(new TcpTransportOptions { RecvQueuePauseAt = 128 });
+        await AssertStartRefusedAsync(new TcpTransportOptions { RecvQueueResumeAt = 32 });
+    }
+
+    private static async Task AssertStartRefusedAsync(TcpTransportOptions tcp)
+    {
+        var server = Build(options: new EngineOptions { Tcp = tcp });
+
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(async () => await server.StartAsync());
+
+        await server.StopAsync();
+    }
+
     private static IServerHost Build(Action<Reactor>? onReactorStart = null, EngineOptions? options = null, ushort? port = null)
         => Host.Create(onReactorStart, options)
                .Handler(Layout.Create().Add("ok", Content.From(Resource.FromString("ok"))))

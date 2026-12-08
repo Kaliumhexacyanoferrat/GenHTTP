@@ -130,7 +130,9 @@ public static class ShowcaseSample
                                    WriteOverflow = WriteOverflowStrategy.Grow,
                                    PoolMax = 1024,
                                    ZeroCopySend = false,
-                                   RecvQueueEntries = 64,
+                                   RecvQueueEntries = 128,
+                                   RecvQueuePauseAt = 32,
+                                   RecvQueueResumeAt = 16,
                                },
 
                                Quic = new QuicTransportOptions
