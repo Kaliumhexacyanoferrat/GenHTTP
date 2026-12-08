@@ -19,6 +19,9 @@ namespace GenHTTP.Engine.Ioxide.Protocol.Sinks;
 /// </remarks>
 internal sealed class Http1FileSink(PipeWriter writer, IoConnection connection, int piece) : IResponseSink, IIoxideFileSink
 {
+    // What ReadFileAsync returns once the connection has closed.
+    private const int ConnectionGone = -32; // -EPIPE
+
     private Stream? _stream;
 
     public IBufferWriter<byte> Writer => writer;
@@ -35,7 +38,13 @@ internal sealed class Http1FileSink(PipeWriter writer, IoConnection connection, 
 
             if (read <= 0)
             {
-                break;
+                connection.AdvanceWrite(read);
+
+                // The head declared the whole length, so a file that ended early or failed to read can't finish the body:
+                // the connection has to end rather than carry on to its next response.
+                throw read == ConnectionGone
+                    ? new ConnectionClosedException()
+                    : new IOException($"The file ended or failed at {offset} of the {end} bytes the response declared (result {read}).");
             }
 
             connection.AdvanceWrite(read);

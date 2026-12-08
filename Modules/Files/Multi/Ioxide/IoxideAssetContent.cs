@@ -40,7 +40,8 @@ internal sealed class IoxideAssetContent(StaticAssets assets, string path, long 
 
         if (!lease.TryGet(path, out var asset))
         {
-            return; // vanished between header and body (rare)
+            // Vanished between header and body (rare): the head declared a length no body can have now.
+            throw new IOException($"The file {path} is gone, after a head that declared {length} bytes of it.");
         }
 
         // The body is always read off the ring, from the descriptor the snapshot holds. Keeping
@@ -89,7 +90,9 @@ internal sealed class IoxideAssetContent(StaticAssets assets, string path, long 
                 var read = await reader.ReadAsync(fd, offset);
                 if (read <= 0)
                 {
-                    break;
+                    // The head declared the whole length, so a file that ended early or failed to read can't finish the
+                    // body: the response has to fail rather than pass a short body off as whole.
+                    throw new IOException($"The file ended or failed at {offset} of the {len} bytes the response declared (result {read}).");
                 }
 
                 var take = (int)Math.Min(read, len - offset);

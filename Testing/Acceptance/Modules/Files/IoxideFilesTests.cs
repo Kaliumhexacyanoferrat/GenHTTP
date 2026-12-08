@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Text;
 
 using GenHTTP.Api.Infrastructure;
@@ -409,6 +410,123 @@ public sealed class IoxideFilesTests
         var dir = Directory.CreateTempSubdirectory();
 
         Chain.Works(Assets.From(dir.FullName));
+    }
+
+    [TestMethod]
+    public async Task TestFileCutShortEndsTheConnection()
+    {
+        await RunCutShortAsync(tls: false, kernelTls: false);
+    }
+
+    [TestMethod]
+    public async Task TestFileCutShortEndsTheConnectionOverTls()
+    {
+        await RunCutShortAsync(tls: true, kernelTls: false);
+    }
+
+    [TestMethod]
+    public async Task TestFileCutShortEndsTheConnectionOverKernelTls()
+    {
+        await RunCutShortAsync(tls: true, kernelTls: true);
+    }
+
+    // A file cut short in place, as an editor or a copy over it does, under the descriptor the snapshot holds: the head
+    // still declares the length the snapshot read, and a body that can't reach it must end the connection, rather than
+    // leave the client waiting for bytes that never come.
+    private static async Task RunCutShortAsync(bool tls, bool kernelTls)
+    {
+        if (!Engines.IoxideEnabled()) return;
+
+        if (kernelTls && !IoxideKernelTls.Available())
+        {
+            Assert.Inconclusive("The kernel's tls module is not loaded.");
+        }
+
+        var dir = Directory.CreateTempSubdirectory();
+
+        var file = Path.Combine(dir.FullName, "large.bin");
+
+        await File.WriteAllBytesAsync(file, new byte[300_000]);
+
+        // Pinned, so the snapshot keeps the length it read at the start.
+        var handler = Assets.From(dir.FullName).RefreshInterval(Timeout.InfiniteTimeSpan);
+
+        var port = (ushort)TestHost.NextPort();
+
+        var options = new EngineOptions { Tcp = new TcpTransportOptions { TxKernelTls = kernelTls } };
+
+        var server = IoxideHost.Create(options: options).Handler(handler);
+
+        if (tls)
+        {
+            var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+            // kTLS pins TLS 1.3.
+            var protocols = kernelTls ? SslProtocols.Tls13 : SslProtocols.Tls12 | SslProtocols.Tls13;
+
+            server.Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key), protocols, httpProtocols: HttpProtocols.Http1);
+        }
+        else
+        {
+            server.Bind(IPAddress.Loopback, port);
+        }
+
+        await server.StartAsync();
+
+        try
+        {
+            await using (var cut = new FileStream(file, FileMode.Open, FileAccess.Write))
+            {
+                cut.SetLength(100_000);
+            }
+
+            using var client = new TcpClient();
+
+            await client.ConnectAsync(IPAddress.Loopback, port);
+
+            Stream stream = client.GetStream();
+
+            if (tls)
+            {
+                var secure = new SslStream(stream, false, (_, _, _, _) => true);
+
+                await secure.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost" });
+
+                stream = secure;
+            }
+
+            await stream.WriteAsync("GET /large.bin HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
+            await stream.FlushAsync();
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            var buffer = new byte[16 * 1024];
+            var received = 0L;
+
+            try
+            {
+                int read;
+
+                while ((read = await stream.ReadAsync(buffer, timeout.Token)) > 0)
+                {
+                    received += read;
+                }
+            }
+            catch (IOException)
+            {
+                // reset rather than closed: ended either way
+            }
+            catch (OperationCanceledException)
+            {
+                Assert.Fail($"The connection was left open after {received} bytes, short of the 300,000 its head declared");
+            }
+
+            Assert.IsLessThan(300_000L, received);
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
     }
 
     private static async ValueTask RunAsync(Func<TestHost, ValueTask> logic)
