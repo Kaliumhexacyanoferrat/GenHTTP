@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 
 using GenHTTP.Api.Infrastructure;
 using GenHTTP.Api.Protocol;
@@ -39,7 +40,7 @@ internal static class Http1Driver
 
     // Serves requests off one connection until the client closes it, keep-alive says no, or the server stops.
     internal static async Task RunAsync(IServer server, IEndPoint endPoint, IDuplexPipe pipe, IoConnection conn, IPAddress? remoteAddress,
-        int filePiece)
+        int filePiece, X509Certificate? clientCertificate)
     {
         var reader = pipe.Input;
         var writer = pipe.Output;
@@ -82,7 +83,7 @@ internal static class Http1Driver
                     continue;
                 }
 
-                request.Apply(server, endPoint, reader, buffer.Start, remoteAddress, null, writer);
+                request.Apply(server, endPoint, reader, buffer.Start, remoteAddress, clientCertificate, writer);
 
                 var keepAlive = await HandleRequestAsync(server, writer, request, host, fileConnection, filePiece);
                 WarnIfThreadHopped(server, "after-handle");

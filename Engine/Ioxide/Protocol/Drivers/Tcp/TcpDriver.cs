@@ -15,8 +15,6 @@ using GenHTTP.Engine.Ioxide.Infrastructure.Endpoints;
 using ioxide.http2;
 using ioxide.tls;
 
-using IoxideTls = ioxide.tls;
-
 using IoConnection = ioxide.TcpConnection;
 
 namespace GenHTTP.Engine.Ioxide.Protocol.Drivers.Tcp;
@@ -38,6 +36,8 @@ internal static partial class TcpDriver
 
         string? negotiated = null;
 
+        X509Certificate2? peer = null;
+
         try
         {
             if (endPoint.Secure)
@@ -47,7 +47,7 @@ internal static partial class TcpDriver
                     return;
                 }
 
-                (pipe, negotiated) = await AcceptTlsAsync(conn, service, endPoint as SecureEndPoint);
+                (pipe, negotiated, peer) = await AcceptTlsAsync(conn, service, endPoint as SecureEndPoint);
             }
             else
             {
@@ -86,7 +86,7 @@ internal static partial class TcpDriver
         {
             try
             {
-                await Http2Driver.RunAsync(server, endPoint, pipe, http2Options, remoteAddress, endPoint.Secure, conn.RingHost);
+                await Http2Driver.RunAsync(server, endPoint, pipe, http2Options, remoteAddress, endPoint.Secure, conn.RingHost, peer);
             }
             finally
             {
@@ -102,43 +102,50 @@ internal static partial class TcpDriver
             return;
         }
 
-        await Http1Driver.RunAsync(server, endPoint, pipe, conn, remoteAddress, filePiece);
+        await Http1Driver.RunAsync(server, endPoint, pipe, conn, remoteAddress, filePiece, peer);
     }
 
-    // Runs the handshake, lets the application have its say on the peer, and reports what ALPN settled on.
-    private static async ValueTask<(IDuplexPipe Pipe, string? Protocol)> AcceptTlsAsync(IoConnection conn, TlsService service,
-        SecureEndPoint? endPoint)
+    // Runs the handshake, lets the application have its say on the peer, and reports what ALPN settled on and the peer's
+    // certificate, which every request of the connection is given.
+    private static async ValueTask<(IDuplexPipe Pipe, string? Protocol, X509Certificate2? Peer)> AcceptTlsAsync(IoConnection conn,
+        TlsService service, SecureEndPoint? endPoint)
     {
         var session = await service.AcceptAsync(conn);
 
+        X509Certificate2? peer = null;
+
         try
         {
-            if (endPoint?.SecurityConfiguration.CertificateValidator is { } validator && !Accepts(validator, session))
+            var der = session.PeerCertificateDer;
+
+            if (der != null && der.Length > 0)
+            {
+                peer = X509CertificateLoader.LoadCertificate(der);
+            }
+
+            if (endPoint?.SecurityConfiguration.CertificateValidator is { } validator && !Accepts(validator, peer))
             {
                 throw new AuthenticationException("The certificate validator rejected the peer.");
             }
 
-            return (new TlsConnectionDualPipe(conn, session), session.NegotiatedAlpn);
+            return (new TlsConnectionDualPipe(conn, session), session.NegotiatedAlpn, peer);
         }
         catch
         {
             // Refused, or the validator threw: nothing else frees the session, which a GCHandle roots until then.
+            peer?.Dispose();
             session.Dispose();
             throw;
         }
     }
 
     // Asks the endpoint's validator about the peer certificate BoringSSL ended up with.
-    private static bool Accepts(ICertificateValidator validator, IoxideTls.TlsSession session)
+    private static bool Accepts(ICertificateValidator validator, X509Certificate2? certificate)
     {
-        var der = session.PeerCertificateDer;
-
-        if (der is null || der.Length == 0)
+        if (certificate is null)
         {
             return validator.Validate(null, null, SslPolicyErrors.RemoteCertificateNotAvailable);
         }
-
-        using var certificate = X509CertificateLoader.LoadCertificate(der);
 
         using var chain = new X509Chain();
         chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;

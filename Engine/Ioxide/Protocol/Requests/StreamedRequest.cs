@@ -1,6 +1,7 @@
 using System.Buffers.Text;
 using System.IO.Pipelines;
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
 using GenHTTP.Api.Infrastructure;
@@ -88,7 +89,7 @@ internal sealed class StreamedRequest : IRequest
     // Points this request at one stream, once its headers are in.
     internal void Apply(IServer server, IEndPoint endPoint, ReadOnlyMemory<byte> method, ReadOnlyMemory<byte> path,
         ReadOnlyMemory<byte> authority, bool hasBody, Func<ValueTask<ReadOnlyMemory<byte>>> read, IPAddress? remoteAddress,
-        HttpProtocol protocol, bool secure)
+        HttpProtocol protocol, bool secure, X509Certificate? clientCertificate)
     {
         _server = server;
         _endPoint = endPoint;
@@ -107,7 +108,7 @@ internal sealed class StreamedRequest : IRequest
             _body.Apply(read);
         }
 
-        _client.Apply(remoteAddress, secure ? ClientProtocol.Https : ClientProtocol.Http, null);
+        _client.Apply(remoteAddress, secure ? ClientProtocol.Https : ClientProtocol.Http, clientCertificate);
     }
 
     // A content length as ASCII digits, into the buffer this exchange already owns.
