@@ -64,6 +64,12 @@ public sealed class LateWriteTests
         }
 
         Assert.IsInstanceOfType<ConnectionClosedException>(refused, $"the late write was not refused: {refused}");
+
+        // and so is every other kind of write
+        await Assert.ThrowsExactlyAsync<ConnectionClosedException>(async () => await connection.PingAsync());
+        await Assert.ThrowsExactlyAsync<ConnectionClosedException>(async () => await connection.PongAsync("late"u8.ToArray()));
+        await Assert.ThrowsExactlyAsync<ConnectionClosedException>(async () => await connection.CloseAsync());
+        await Assert.ThrowsExactlyAsync<ConnectionClosedException>(async () => await connection.FlushAsync());
     }
 
     [IoxideTestMethod]
@@ -104,14 +110,30 @@ public sealed class LateWriteTests
                 await client.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
             }
 
-            // Time for the reactor to take the first connection back into its pool.
-            await Task.Delay(200, cts.Token);
+            // Writes are refused once the handler is done with the first connection, just before it goes back into the
+            // reactor's pool for the second client to take. Until then a write may still reach the first client.
+            Exception? refused = null;
+
+            while (refused is not ConnectionClosedException && !cts.IsCancellationRequested)
+            {
+                try
+                {
+                    await late.WriteAsync("late"u8.ToArray());
+                    await Task.Delay(10);
+                }
+                catch (Exception e)
+                {
+                    refused = e;
+                }
+            }
+
+            Assert.IsInstanceOfType<ConnectionClosedException>(refused, $"the late write was not refused: {refused}");
 
             using var second = new ClientWebSocket();
 
             await second.ConnectAsync(new Uri($"ws://localhost:{port}"), cts.Token);
 
-            Exception? refused = null;
+            refused = null;
 
             try
             {

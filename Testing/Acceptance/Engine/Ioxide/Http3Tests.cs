@@ -239,6 +239,49 @@ public sealed class Http3Tests
         }
     }
 
+    [IoxideTestMethod]
+    public async Task TestHttp3LoopbackBindingLeavesOtherAddressesFree()
+    {
+        // As BindingTests checks for TCP: the QUIC listener of a loopback binding holds its port on 127.0.0.1 alone, so
+        // another address of this machine (all of 127.0.0.0/8 is loopback on Linux) can still bind it, which it can't
+        // once a listener holds every address. Checked with a bind: a QUIC client can't tell, as a listener on every
+        // address answers a datagram to 127.0.0.2 from 127.0.0.1.
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var server = Build().Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key),
+                                  httpProtocols: HttpProtocols.Http3);
+
+        await server.StartAsync();
+
+        try
+        {
+            Assert.IsFalse(CanBindUdp(IPAddress.Loopback, port), "the listener does not hold its own address");
+
+            Assert.IsTrue(CanBindUdp(IPAddress.Parse("127.0.0.2"), port), "the port is held on more than the bound address");
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    private static bool CanBindUdp(IPAddress address, ushort port)
+    {
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+
+        try
+        {
+            socket.Bind(new IPEndPoint(address, port));
+            return true;
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse)
+        {
+            return false;
+        }
+    }
+
     private static IServerHost Build()
         => Host.Create()
                .Handler(Layout.Create().Add("ok", Content.From(Resource.FromString("ok"))));

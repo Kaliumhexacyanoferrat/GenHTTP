@@ -6,11 +6,13 @@ using System.Security.Authentication;
 using System.Text;
 
 using GenHTTP.Api.Infrastructure;
+using GenHTTP.Api.Ioxide;
 
 using GenHTTP.Engine.Ioxide;
 
 using GenHTTP.Modules.Compression.Algorithms;
 using GenHTTP.Modules.Files;
+using GenHTTP.Modules.Functional;
 
 using GenHTTP.Testing.Acceptance.Engine;
 using GenHTTP.Testing.Acceptance.Engine.Ioxide;
@@ -258,6 +260,52 @@ public sealed class IoxideFilesTests
     }
 
     [TestMethod]
+    public async Task TestEveryDownloadOverTlsGivesItsReaderBack()
+    {
+        if (!Engines.IoxideEnabled()) return;
+
+        // Over TLS in BoringSSL each download rents one of the reactor's asset readers. More downloads than the pool
+        // has readers, on one reactor, get through only if each gives its reader back.
+        var dir = Directory.CreateTempSubdirectory();
+
+        await File.WriteAllTextAsync(Path.Combine(dir.FullName, "small.txt"), "small");
+
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var options = new EngineOptions { Reactor = new ReactorOptions { ReactorCount = 1 } };
+
+        var server = IoxideHost.Create(options: options)
+                               .Handler(Assets.From(dir.FullName))
+                               .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key));
+
+        await server.StartAsync();
+
+        try
+        {
+            using var handler = new SocketsHttpHandler
+            {
+                SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true }
+            };
+
+            using var client = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromSeconds(5)
+            };
+
+            for (var i = 0; i < 40; i++)
+            {
+                Assert.AreEqual("small", await client.GetStringAsync($"https://localhost:{port}/small.txt"), $"download {i}");
+            }
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    [TestMethod]
     public async Task TestSlowDownloadsOverTlsDoNotHoldUpOtherFiles()
     {
         if (!Engines.IoxideEnabled()) return;
@@ -410,6 +458,88 @@ public sealed class IoxideFilesTests
         var dir = Directory.CreateTempSubdirectory();
 
         Chain.Works(Assets.From(dir.FullName));
+    }
+
+    [TestMethod]
+    public async Task TestLargeFileIsServedWithASmallSegmentedWriteSlab()
+    {
+        if (!Engines.IoxideEnabled()) return;
+
+        // Segmented: a piece that does not fit the slab after the head goes to a segment, which has to go out after it.
+        var dir = Directory.CreateTempSubdirectory();
+
+        var content = string.Concat(Enumerable.Repeat("0123456789", 30_000));
+
+        await File.WriteAllTextAsync(Path.Combine(dir.FullName, "large.txt"), content);
+
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var plain = (ushort)TestHost.NextPort();
+        var secure = (ushort)TestHost.NextPort();
+
+        var options = new EngineOptions { Tcp = new TcpTransportOptions { WriteSlabSize = 1024, WriteOverflow = ioxide.WriteOverflowStrategy.Segmented } };
+
+        var server = IoxideHost.Create(options: options)
+                               .Handler(Assets.From(dir.FullName))
+                               .Bind(IPAddress.Loopback, plain)
+                               .Bind(IPAddress.Loopback, secure, new FileCertificateProvider(certificate, key));
+
+        await server.StartAsync();
+
+        try
+        {
+            using var handler = new SocketsHttpHandler
+            {
+                SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true }
+            };
+
+            using var client = new HttpClient(handler);
+
+            for (var i = 0; i < 3; i++)
+            {
+                Assert.AreEqual(content, await client.GetStringAsync($"http://127.0.0.1:{plain}/large.txt"));
+                Assert.AreEqual(content, await client.GetStringAsync($"https://localhost:{secure}/large.txt"));
+            }
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task TestFilePieceFollowsTheWriteSlab()
+    {
+        if (!Engines.IoxideEnabled()) return;
+
+        // The slab less room for the head, and 4 KiB at least, registered on the reactor for content that writes a file.
+        Assert.AreEqual(12 * 1024, await FilePieceAsync(null));
+        Assert.AreEqual(60 * 1024, await FilePieceAsync(64 * 1024));
+        Assert.AreEqual(4 * 1024, await FilePieceAsync(1024));
+    }
+
+    private static async Task<int> FilePieceAsync(int? writeSlabSize)
+    {
+        var options = writeSlabSize != null ? new EngineOptions { Tcp = new TcpTransportOptions { WriteSlabSize = writeSlabSize.Value } } : null;
+
+        var piece = Inline.Create().Get(() => IoxideReactor.Current.GetService<IoxideFilePiece>().Size);
+
+        var port = (ushort)TestHost.NextPort();
+
+        var server = IoxideHost.Create(options: options).Handler(piece).Bind(IPAddress.Loopback, port);
+
+        await server.StartAsync();
+
+        try
+        {
+            using var client = new HttpClient();
+
+            return int.Parse(await client.GetStringAsync($"http://127.0.0.1:{port}/"));
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
     }
 
     [TestMethod]
