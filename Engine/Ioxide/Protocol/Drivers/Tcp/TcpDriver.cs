@@ -64,7 +64,18 @@ internal static partial class TcpDriver
         var http2 = httpProtocols.HasFlag(HttpProtocols.Http2);
         var http1 = httpProtocols.HasFlag(HttpProtocols.Http1);
 
-        var isHttp2 = http2 && (negotiated == "h2" || (negotiated is null && http1 && await StartsWithPrefaceAsync(pipe.Input)));
+        bool isHttp2;
+
+        try
+        {
+            isHttp2 = http2 && (negotiated == "h2" || (negotiated is null && http1 && await StartsWithPrefaceAsync(pipe.Input)));
+        }
+        catch (Exception e)
+        {
+            // A record that failed to decrypt, say: the pipe ends as failed all the same, which frees its TLS session.
+            await CloseAsync(pipe, e);
+            return;
+        }
 
         if (http2 && !http1)
         {
@@ -100,14 +111,21 @@ internal static partial class TcpDriver
     {
         var session = await service.AcceptAsync(conn);
 
-        if (endPoint?.SecurityConfiguration.CertificateValidator is { } validator && !Accepts(validator, session))
+        try
         {
-            session.Dispose();
+            if (endPoint?.SecurityConfiguration.CertificateValidator is { } validator && !Accepts(validator, session))
+            {
+                throw new AuthenticationException("The certificate validator rejected the peer.");
+            }
 
-            throw new AuthenticationException("The certificate validator rejected the peer.");
+            return (new TlsConnectionDualPipe(conn, session), session.NegotiatedAlpn);
         }
-
-        return (new TlsConnectionDualPipe(conn, session), session.NegotiatedAlpn);
+        catch
+        {
+            // Refused, or the validator threw: nothing else frees the session, which a GCHandle roots until then.
+            session.Dispose();
+            throw;
+        }
     }
 
     // Asks the endpoint's validator about the peer certificate BoringSSL ended up with.
@@ -159,13 +177,13 @@ internal static partial class TcpDriver
         }
     }
 
-    // Completes both halves of the pipe. The reactor lets go of the connection once the handler returns,
-    // which is what FINs the socket - once any send still in flight is out, and never on a descriptor
-    // the reactor has already closed.
-    internal static async ValueTask CloseAsync(IDuplexPipe pipe)
+    // Completes both halves of the pipe. Completing the output ends the writing: cleanly with a close_notify over TLS, or
+    // after a fault with the FIN alone, so a cut answer never looks whole. The reactor lets go of the connection once the
+    // handler returns.
+    internal static async ValueTask CloseAsync(IDuplexPipe pipe, Exception? fault = null)
     {
         await pipe.Input.CompleteAsync();
-        await pipe.Output.CompleteAsync();
+        await pipe.Output.CompleteAsync(fault);
 
         if (pipe is IAsyncDisposable disposable)
         {

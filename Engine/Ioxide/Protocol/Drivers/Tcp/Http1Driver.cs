@@ -53,6 +53,8 @@ internal static class Http1Driver
         // The reactor serving the connection, also once it has moved to another one: the handler may come back on any thread.
         var host = conn.RingHost;
 
+        Exception? fault = null;
+
         try
         {
             var dataRemaining = false;
@@ -117,11 +119,18 @@ internal static class Http1Driver
         {
             // The client went away mid-response: nobody is left to answer, and that is no fault.
         }
+        catch (Exception e)
+        {
+            // A content that failed after its head, say: the answer is cut, so it ends with the FIN alone rather than a
+            // close_notify that would pass it off as whole. The fault goes on to ioxide, which reports it.
+            fault = e;
+            throw;
+        }
         finally
         {
             WarnIfThreadHopped(server, "before-return");
 
-            await TcpDriver.CloseAsync(pipe);
+            await TcpDriver.CloseAsync(pipe, fault);
 
             ReturnRequest(request);
         }
