@@ -159,6 +159,23 @@ public sealed record TcpTransportOptions
     /// in flight, is cut too.
     /// </remarks>
     public int SendTimeoutMs { get; init; }
+
+    /// <summary>
+    /// Lets a busy reactor give connections to an idle one. Off by default.
+    /// </summary>
+    /// <remarks>
+    /// The kernel spreads connections over the reactors as they connect, so the busy ones can all end up on a few of
+    /// them while the other cores idle. With this on, the reactors compare their loads every
+    /// <see cref="RebalanceIntervalMs"/>, and a busy one hands connections, between their requests, to an idle one. A
+    /// connection that alone keeps its reactor busy stays where it is.
+    /// </remarks>
+    public bool Rebalance { get; init; }
+
+    /// <summary>
+    /// How often, with <see cref="Rebalance"/>, the reactors compare their loads, in milliseconds. A minute by default;
+    /// a load that shifts every few seconds, as in a benchmark, wants something like 750.
+    /// </summary>
+    public int RebalanceIntervalMs { get; init; } = 60_000;
 }
 
 /// <summary>The QUIC transport: its timeouts, how datagrams are routed, and the UDP socket.</summary>

@@ -130,6 +130,16 @@ public sealed class ReactorStartupTests
         Assert.AreEqual(ioxideDefaults.RecvQueueResumeAt, engine.RecvQueueResumeAt);
     }
 
+    [IoxideTestMethod]
+    public void TestTheRebalanceDefaultsAreIoxides()
+    {
+        var engine = new TcpTransportOptions();
+        var ioxideDefaults = new TcpOptions();
+
+        Assert.AreEqual(ioxideDefaults.Rebalance, engine.Rebalance);
+        Assert.AreEqual(ioxideDefaults.RebalanceIntervalMs, engine.RebalanceIntervalMs);
+    }
+
     private static async Task AssertStartRefusedAsync(TcpTransportOptions tcp)
     {
         var server = Build(options: new EngineOptions { Tcp = tcp });

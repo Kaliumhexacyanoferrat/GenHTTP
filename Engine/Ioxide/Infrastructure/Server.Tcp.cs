@@ -59,6 +59,9 @@ public sealed partial class Server
             // upgraded connections too - inheriting that would start closing idle websockets.
             ReadTimeoutMs = _engineOptions.Tcp.ReadTimeoutMs,
             SendTimeoutMs = _engineOptions.Tcp.SendTimeoutMs,
+
+            Rebalance = _engineOptions.Tcp.Rebalance,
+            RebalanceIntervalMs = _engineOptions.Tcp.RebalanceIntervalMs,
         },
     };
 }
