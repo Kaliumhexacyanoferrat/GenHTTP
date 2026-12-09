@@ -42,6 +42,10 @@ public interface IRequest
     /// <summary>
     /// Attempts to fetch the body of the HTTP request (if any). Can only be called once.
     /// </summary>
+    /// <remarks>
+    /// When <see cref="HasBody" /> is <see langword="false" />, <see langword="null" /> is returned
+    /// and header access is preserved regardless of <paramref name="headerAccess" />.
+    /// </remarks>
     /// <param name="headerAccess">Specifies access to the header should be retained or not</param>
     /// <returns>The body of the HTTP request (if any)</returns>
     IRequestBody? GetBody(HeaderAccess headerAccess = HeaderAccess.Retain);

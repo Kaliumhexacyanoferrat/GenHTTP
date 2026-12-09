@@ -44,7 +44,7 @@ public sealed class Request : IRequest
     {
         get
         {
-            if (!_body.Opened)
+            if (!_body.Released)
             {
                 if (_retainedHeader != null)
                 {
@@ -87,6 +87,11 @@ public sealed class Request : IRequest
         if (_body.Opened)
         {
             throw new InvalidOperationException("Request body can only be fetched once.");
+        }
+
+        if (!_body.Present)
+        {
+            return _body.Open();
         }
 
         if (headerAccess == HeaderAccess.Retain && _retainedHeader == null)
@@ -177,7 +182,7 @@ public sealed class Request : IRequest
     public PipeReader Upgrade()
     {
         // the upgraded connection outlives the pipe buffer the header was parsed from
-        if (!_body.Opened)
+        if (!_body.Released)
         {
             _retainedHeader ??= new RetainedRequestHeader(_header);
         }

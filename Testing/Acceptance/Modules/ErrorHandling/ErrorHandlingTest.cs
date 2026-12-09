@@ -1,5 +1,7 @@
 ﻿using System.Net;
+using GenHTTP.Api.Content;
 using GenHTTP.Api.Infrastructure;
+using GenHTTP.Api.Protocol;
 using GenHTTP.Testing.Acceptance.Utilities;
 
 namespace GenHTTP.Testing.Acceptance.Modules.ErrorHandling;
@@ -38,6 +40,24 @@ public sealed class ErrorHandlingTest
         using var response = await runner.GetResponseAsync();
 
         AssertX.DoesNotContain("<>", await response.GetContentAsync());
+    }
+
+    [TestMethod]
+    [MultiEngineTest]
+    public async Task TestErrorAfterReleasingBodylessRequest(ServerEngine engine)
+    {
+        var handler = new FunctionalHandler(responseProvider: r =>
+        {
+            Assert.IsNull(r.GetBody(HeaderAccess.Release));
+
+            throw new ProviderException(ResponseStatus.BadRequest, "Request body expected");
+        });
+
+        await using var runner = await TestHost.RunAsync(handler.Wrap(), engine: engine);
+
+        using var response = await runner.GetResponseAsync();
+
+        await response.AssertStatusAsync(HttpStatusCode.BadRequest);
     }
 
 }
