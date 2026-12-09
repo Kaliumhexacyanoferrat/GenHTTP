@@ -31,12 +31,15 @@ public class BindingTests
         Assert.IsTrue(await CanConnectAsync(IPAddress.IPv6Loopback, runner.Port));
     }
 
-    // Kestrel-only: Kestrel's socket transport binds IPv6Any without forcing IPV6_V6ONLY,
+    // Not on Kestrel: Kestrel's socket transport binds IPv6Any without forcing IPV6_V6ONLY,
     // so a request against the IPv4 loopback still connects even with dualStack = false.
     [TestMethod]
-    public async Task TestAnyIPv6NoDualStack()
+    [MultiEngineTest]
+    public async Task TestAnyIPv6NoDualStack(ServerEngine engine)
     {
-        await using var runner = await RunWith(IPAddress.IPv6Any, false, ServerEngine.Internal);
+        if (engine == ServerEngine.Kestrel) return;
+
+        await using var runner = await RunWith(IPAddress.IPv6Any, false, engine);
 
         Assert.IsFalse(await CanConnectAsync(IPAddress.Loopback, runner.Port));
         Assert.IsTrue(await CanConnectAsync(IPAddress.IPv6Loopback, runner.Port));
