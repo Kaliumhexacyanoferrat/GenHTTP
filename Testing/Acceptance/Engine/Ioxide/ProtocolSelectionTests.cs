@@ -109,6 +109,39 @@ public sealed class ProtocolSelectionTests
         }
     }
 
+    [IoxideTestMethod]
+    [DataRow(HttpProtocols.Http1AndHttp2)]
+    [DataRow(HttpProtocols.Http1)]
+    public async Task TestSecurePortAgreesToWhatItServesWhicheverOrderTheClientOffers(HttpProtocols protocols)
+    {
+        // Browsers offer both, in either order: ioxide goes by the port's order, not the client's.
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var server = Build().Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key), httpProtocols: protocols);
+
+        await server.StartAsync();
+
+        try
+        {
+            var expected = protocols.HasFlag(HttpProtocols.Http2) ? SslApplicationProtocol.Http2 : SslApplicationProtocol.Http11;
+
+            Assert.AreEqual(expected, await NegotiateAsync(port, SslApplicationProtocol.Http2, SslApplicationProtocol.Http11));
+            Assert.AreEqual(expected, await NegotiateAsync(port, SslApplicationProtocol.Http11, SslApplicationProtocol.Http2));
+
+            if (!protocols.HasFlag(HttpProtocols.Http2))
+            {
+                Assert.AreEqual(default(SslApplicationProtocol), await NegotiateAsync(port, SslApplicationProtocol.Http2),
+                                "the port agreed to HTTP/2, which it does not serve");
+            }
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
     /// <summary>The protocol ALPN settles on for a client that offers these.</summary>
     private static async Task<SslApplicationProtocol> NegotiateAsync(ushort port, params SslApplicationProtocol[] offered)
     {

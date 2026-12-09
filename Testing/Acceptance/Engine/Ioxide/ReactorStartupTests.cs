@@ -119,6 +119,17 @@ public sealed class ReactorStartupTests
         await AssertStartRefusedAsync(new TcpTransportOptions { RecvQueueResumeAt = 32 });
     }
 
+    [IoxideTestMethod]
+    public void TestTheReceiveQueueDefaultsAreIoxides()
+    {
+        var engine = new TcpTransportOptions();
+        var ioxideDefaults = new TcpOptions();
+
+        Assert.AreEqual(ioxideDefaults.RecvQueueEntries, engine.RecvQueueEntries);
+        Assert.AreEqual(ioxideDefaults.RecvQueuePauseAt, engine.RecvQueuePauseAt);
+        Assert.AreEqual(ioxideDefaults.RecvQueueResumeAt, engine.RecvQueueResumeAt);
+    }
+
     private static async Task AssertStartRefusedAsync(TcpTransportOptions tcp)
     {
         var server = Build(options: new EngineOptions { Tcp = tcp });

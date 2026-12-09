@@ -1,15 +1,19 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Quic;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Text;
 
+using GenHTTP.Api.Content;
 using GenHTTP.Api.Infrastructure;
 using GenHTTP.Api.Ioxide;
+using GenHTTP.Api.Protocol;
 
 using GenHTTP.Engine.Ioxide;
 
+using GenHTTP.Modules.Compression;
 using GenHTTP.Modules.Compression.Algorithms;
 using GenHTTP.Modules.Files;
 using GenHTTP.Modules.Functional;
@@ -561,10 +565,16 @@ public sealed class IoxideFilesTests
         await RunCutShortAsync(tls: true, kernelTls: true);
     }
 
+    [TestMethod]
+    public async Task TestFileGoneBeforeItsBodyEndsTheConnection()
+    {
+        await RunCutShortAsync(tls: false, kernelTls: false, gone: true);
+    }
+
     // A file cut short in place, as an editor or a copy over it does, under the descriptor the snapshot holds: the head
     // still declares the length the snapshot read, and a body that can't reach it must end the connection, rather than
-    // leave the client waiting for bytes that never come.
-    private static async Task RunCutShortAsync(bool tls, bool kernelTls)
+    // leave the client waiting for bytes that never come. With gone, the file leaves the snapshot after the head.
+    private static async Task RunCutShortAsync(bool tls, bool kernelTls, bool gone = false)
     {
         if (!Engines.IoxideEnabled()) return;
 
@@ -579,8 +589,10 @@ public sealed class IoxideFilesTests
 
         await File.WriteAllBytesAsync(file, new byte[300_000]);
 
-        // Pinned, so the snapshot keeps the length it read at the start.
-        var handler = Assets.From(dir.FullName).RefreshInterval(Timeout.InfiniteTimeSpan);
+        // Pinned, so the snapshot keeps the length it read at the start; with gone, checked on every request.
+        IHandlerBuilder handler = gone
+            ? new RemovingHandler(Assets.From(dir.FullName).RefreshInterval(TimeSpan.Zero).Build(), file).Wrap()
+            : Assets.From(dir.FullName).RefreshInterval(Timeout.InfiniteTimeSpan);
 
         var port = (ushort)TestHost.NextPort();
 
@@ -604,60 +616,113 @@ public sealed class IoxideFilesTests
 
         await server.StartAsync();
 
-        try
+        // The server stops inside the capture, so whatever its reactor reports is in.
+        var stderr = await IoxideStandardError.CaptureAsync(async () =>
         {
-            await using (var cut = new FileStream(file, FileMode.Open, FileAccess.Write))
-            {
-                cut.SetLength(100_000);
-            }
-
-            using var client = new TcpClient();
-
-            await client.ConnectAsync(IPAddress.Loopback, port);
-
-            Stream stream = client.GetStream();
-
-            if (tls)
-            {
-                var secure = new SslStream(stream, false, (_, _, _, _) => true);
-
-                await secure.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost" });
-
-                stream = secure;
-            }
-
-            await stream.WriteAsync("GET /large.bin HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
-            await stream.FlushAsync();
-
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-
-            var buffer = new byte[16 * 1024];
-            var received = 0L;
-
             try
             {
-                int read;
-
-                while ((read = await stream.ReadAsync(buffer, timeout.Token)) > 0)
+                if (!gone)
                 {
-                    received += read;
-                }
-            }
-            catch (IOException)
-            {
-                // reset rather than closed: ended either way
-            }
-            catch (OperationCanceledException)
-            {
-                Assert.Fail($"The connection was left open after {received} bytes, short of the 300,000 its head declared");
-            }
+                    await using var cut = new FileStream(file, FileMode.Open, FileAccess.Write);
 
-            Assert.IsLessThan(300_000L, received);
-        }
-        finally
+                    cut.SetLength(100_000);
+                }
+
+                using var client = new TcpClient();
+
+                await client.ConnectAsync(IPAddress.Loopback, port);
+
+                Stream stream = client.GetStream();
+
+                if (tls)
+                {
+                    var secure = new SslStream(stream, false, (_, _, _, _) => true);
+
+                    await secure.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost" });
+
+                    stream = secure;
+                }
+
+                await stream.WriteAsync("GET /large.bin HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
+                await stream.FlushAsync();
+
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+                var buffer = new byte[16 * 1024];
+                var received = 0L;
+
+                try
+                {
+                    int read;
+
+                    while ((read = await stream.ReadAsync(buffer, timeout.Token)) > 0)
+                    {
+                        received += read;
+                    }
+                }
+                catch (IOException)
+                {
+                    // reset rather than closed: ended either way
+                }
+                catch (OperationCanceledException)
+                {
+                    Assert.Fail($"The connection was left open after {received} bytes, short of the 300,000 its head declared");
+                }
+
+                Assert.IsLessThan(300_000L, received);
+            }
+            finally
+            {
+                await server.StopAsync();
+            }
+        });
+
+        // A fault of the server's, which ioxide reports, rather than a client that left.
+        Assert.Contains("System.IO.IOException: The file", stderr, "The short file was not reported");
+    }
+
+    /// <summary>Removes the file once the files handler has framed its head, and has the handler see the tree change.</summary>
+    private sealed class RemovingHandler(IHandler files, string file) : IHandler
+    {
+        public ValueTask PrepareAsync(IServer server) => files.PrepareAsync(server);
+
+        public async ValueTask<IResponse?> HandleAsync(IRequest request)
         {
-            await server.StopAsync();
+            var response = await files.HandleAsync(request);
+
+            File.Delete(file);
+
+            // asked again, the handler finds the tree changed and rebuilds its snapshot without the file
+            await files.HandleAsync(request);
+
+            return response;
         }
+    }
+
+    [TestMethod]
+    public async Task TestFileCutShortResetsItsHttp2Stream()
+    {
+        await RunCutShortThroughTheReadersAsync(HttpVersion.Version20);
+    }
+
+    [TestMethod]
+    public async Task TestFileCutShortResetsItsHttp3Stream()
+    {
+        await RunCutShortThroughTheReadersAsync(HttpVersion.Version30);
+    }
+
+    [TestMethod]
+    public async Task TestFileCutShortFailsItsCompressedResponse()
+    {
+        // Compressed, the body is chunked and declares no length, so one cut short would pass for a whole, shorter file.
+        await RunCutShortThroughTheReadersAsync(HttpVersion.Version11, compressed: true);
+    }
+
+    [TestMethod]
+    public async Task TestFileCutShortFailsItsRangeResponse()
+    {
+        // A range the file no longer reaches: the ranged content reads it from its start, and finds its end first.
+        await RunCutShortThroughTheReadersAsync(HttpVersion.Version11, range: new RangeHeaderValue(200_000, 299_999));
     }
 
     [TestMethod]
@@ -716,6 +781,96 @@ public sealed class IoxideFilesTests
             }
 
             Assert.IsGreaterThan(100_000L, received, "The range was not sent as it was read");
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    // The same cut through the asset readers: HTTP/2 and HTTP/3 reset the stream, and HTTP/1.1 fails the response.
+    private static async Task RunCutShortThroughTheReadersAsync(Version version, bool compressed = false, RangeHeaderValue? range = null)
+    {
+        if (!Engines.IoxideEnabled()) return;
+
+        var http3 = version == HttpVersion.Version30;
+
+        if (http3 && !QuicConnection.IsSupported)
+        {
+            Assert.Inconclusive("QUIC is not supported on this machine (msquic missing).");
+        }
+
+        var dir = Directory.CreateTempSubdirectory();
+
+        var file = Path.Combine(dir.FullName, "large.txt");
+
+        await File.WriteAllBytesAsync(file, new byte[300_000]);
+
+        var port = (ushort)TestHost.NextPort();
+
+        var server = IoxideHost.Create().Handler(Assets.From(dir.FullName).RefreshInterval(Timeout.InfiniteTimeSpan));
+
+        if (compressed)
+        {
+            server.Compression(CompressedContent.Empty().Add(new GzipAlgorithm()));
+        }
+
+        if (range != null)
+        {
+            server.RangeSupport();
+        }
+
+        if (http3)
+        {
+            var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+            server.Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key), httpProtocols: HttpProtocols.Http3);
+        }
+        else
+        {
+            server.Bind(IPAddress.Loopback, port, HttpProtocols.Http1AndHttp2);
+        }
+
+        await server.StartAsync();
+
+        try
+        {
+            await using (var cut = new FileStream(file, FileMode.Open, FileAccess.Write))
+            {
+                cut.SetLength(100_000);
+            }
+
+            using var handler = new SocketsHttpHandler
+            {
+                AutomaticDecompression = DecompressionMethods.GZip,
+                SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true },
+            };
+
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+
+            // 127.0.0.1: a loopback binding isn't reachable through ::1 over HTTP/3 (see Http3Tests).
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{(http3 ? "https" : "http")}://127.0.0.1:{port}/large.txt")
+            {
+                Version = version,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+
+            request.Headers.Range = range;
+
+            var failure = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+            {
+                using var response = await client.SendAsync(request);
+            }, "The answer cut short passed for whole, or left the client waiting");
+
+            if (version != HttpVersion.Version11)
+            {
+                var reset = failure.InnerException as HttpProtocolException;
+
+                Assert.IsNotNull(reset, $"The stream was not reset: {failure}");
+
+                // INTERNAL_ERROR, H3_INTERNAL_ERROR
+                Assert.AreEqual(http3 ? 0x102L : 0x2L, reset.ErrorCode);
+            }
         }
         finally
         {
