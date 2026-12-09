@@ -40,17 +40,25 @@ public sealed record TcpTransportOptions
     public string? CipherList { get; init; }
 
     /// <summary>
-    /// Hands each TLS connection's sending to the kernel after its handshake (kTLS), so a response is
+    /// Hands a TLS connection's sending to the kernel after its handshake (kTLS), so a response is
     /// encrypted on send, and a static file served over HTTP/1.1 is read straight into the connection's
     /// write buffer.
     /// </summary>
     /// <remarks>
     /// Needs the kernel's <c>tls</c> module: without it the server's start fails, rather than every
     /// connection after its handshake. kTLS is TLS 1.3 only, so bind the secure ports with
-    /// <c>SslProtocols.Tls13</c>: a port that also allows TLS 1.2 fails the start.
+    /// <c>SslProtocols.Tls13</c>: a port that also allows TLS 1.2 fails the start. It is granted per
+    /// connection: a client that half-closes with its handshake is served by userspace TLS.
     /// </remarks>
     public bool TxKernelTls { get; init; }
 
+    /// <summary>
+    /// Hands a TLS connection's receiving to the kernel as well, so requests are decrypted on receive. Experimental.
+    /// </summary>
+    /// <remarks>
+    /// Needs <see cref="TxKernelTls"/>: without it the server's start fails. A client that sends a TLS 1.3 KeyUpdate
+    /// loses the connection, and a record that fails to decrypt ends the connection without an alert.
+    /// </remarks>
     public bool RxKernelTls { get; init; }
 
     public int ListenBacklog { get; init; } = 1024;

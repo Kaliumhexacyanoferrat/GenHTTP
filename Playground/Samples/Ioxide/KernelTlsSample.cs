@@ -19,20 +19,16 @@ public static class KernelTlsSample
         /*
          *
          * kTLS hands record encryption to the kernel after the handshake. It needs the Linux
-         * tls module loaded, or every handshake on the port fails:
+         * tls module loaded, or the server's start fails:
          *
          *     cat /proc/sys/net/ipv4/tcp_available_ulp   # wanted: tls
          *     sudo modprobe tls
          *
-         * Turning it on constrains the port. The kernel derives its keys from one ciphersuite
-         * over TLS 1.3, so the floor is pinned to 1.3 and asking for 1.2 alongside is refused
-         * when the server starts rather than silently losing. Session resumption is off, since
-         * a ticket would consume a record sequence number and desynchronise the handoff.
+         * Turning it on constrains the port: TLS 1.3 only (asking for 1.2 alongside fails the
+         * start), one ciphersuite, and no session resumption.
          *
-         * RxKernelTls needs TxKernelTls: inbound is programmed at the same handoff and shares
-         * the TCP_ULP that the outbound side installs, so asking for RX alone is refused. With
-         * both on, plaintext lands directly in ring memory and the zero-copy reader works on a
-         * TLS connection exactly as it does on a cleartext one.
+         * RxKernelTls hands decryption to the kernel too, and needs TxKernelTls. Under it a client
+         * that sends a TLS 1.3 KeyUpdate loses the connection.
          *
          * It is not a free win, and it is off by default for that reason: on loopback it trails
          * userspace TLS on large writes and costs more CPU per request. Turn it on for what it is for

@@ -184,7 +184,8 @@ public sealed partial class Server
             {
                 _logger.LogWarning(
                     "Port {Port} serves HTTP/3 with a certificate validator. Validate runs on the TCP transports, but NOT over QUIC: "
-                    + "an HTTP/3 client is admitted on the chain check and RequireCertificate alone. Keep the two transports on "
+                    + "an HTTP/3 client is admitted on the chain check and RequireCertificate alone, and its requests carry no "
+                    + "client certificate. Keep the two transports on "
                     + "separate ports if that difference matters.",
                     endPoint.Port);
             }

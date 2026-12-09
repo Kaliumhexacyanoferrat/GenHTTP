@@ -16,6 +16,7 @@ public interface IIoxideFileSink
     /// Appends <paramref name="length"/> bytes of the file <paramref name="fd"/>, from <paramref name="offset"/>, to the
     /// body.
     /// </summary>
+    /// <exception cref="System.IO.IOException">The file ended, or failed to read, before <paramref name="length"/> bytes.</exception>
     ValueTask WriteFileAsync(int fd, long offset, long length);
 
 }
