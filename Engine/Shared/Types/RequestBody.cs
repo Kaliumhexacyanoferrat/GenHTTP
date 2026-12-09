@@ -60,6 +60,8 @@ public sealed class RequestBody : IRequestBody
 
     internal bool Opened => _state != BodyState.Pending;
 
+    internal bool Released => _state >= BodyState.Opened;
+
     private PipeReader Reader => _reader ?? throw new InvalidOperationException("Reader has not been initialized");
 
     private PipeReader BodyReader => (_continueWriter != null) ? _continue : Reader;
@@ -194,17 +196,15 @@ public sealed class RequestBody : IRequestBody
     /// </summary>
     internal IRequestBody? Open()
     {
-        if (_present)
-        {
-            ResolveFraming();
-        }
-
-        Release();
-
         if (!_present)
         {
+            _state = BodyState.Absent;
             return null;
         }
+
+        ResolveFraming();
+
+        Release();
 
         if (_wrapper != null)
         {
@@ -328,7 +328,7 @@ public sealed class RequestBody : IRequestBody
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Release()
     {
-        if (_state == BodyState.Pending)
+        if (_state < BodyState.Opened)
         {
             _reader?.AdvanceTo(_start);
             _state = BodyState.Opened;

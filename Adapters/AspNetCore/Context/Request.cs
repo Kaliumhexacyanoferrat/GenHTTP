@@ -123,6 +123,14 @@ public sealed class Request : IRequest
             throw new InvalidOperationException("Request body can only be fetched once.");
         }
 
+        if (!_hasBody)
+        {
+            _bodyLoaded = true;
+            _headerRetained = true;
+
+            return null;
+        }
+
         var headers = Header.Headers;
 
         _headerRetained = headerAccess == HeaderAccess.Retain;
@@ -140,11 +148,6 @@ public sealed class Request : IRequest
         }
 
         _bodyLoaded = true;
-
-        if (!_hasBody)
-        {
-            return null;
-        }
 
         var requestFeature = Features.GetRequiredFeature<IHttpRequestFeature>();
 

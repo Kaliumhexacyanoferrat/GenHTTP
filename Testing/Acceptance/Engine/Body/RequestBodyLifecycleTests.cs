@@ -165,6 +165,22 @@ public sealed class RequestBodyLifecycleTests
     }
 
     [TestMethod]
+    public async Task TestHeaderAccessibleAfterReleasingWithoutBody()
+    {
+        var (request, pipe) = await ParseAsync("GET /path HTTP/1.1\r\nHost: localhost\r\n\r\nNEXT");
+
+        Assert.IsNull(request.GetBody(HeaderAccess.Release));
+
+        Assert.AreEqual("/path", request.Header.Target.AsString(decode: false));
+
+        Assert.ThrowsExactly<InvalidOperationException>(() => request.GetBody());
+
+        Assert.IsTrue(await request.FinishAsync());
+
+        Assert.AreEqual("NEXT", await RestAsync(pipe));
+    }
+
+    [TestMethod]
     public async Task TestInvalidLength()
     {
         var (request, _) = await ParseAsync("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: abc\r\n\r\nHello", validate: false);
@@ -282,7 +298,7 @@ public sealed class RequestBodyLifecycleTests
     [TestMethod]
     public async Task TestUpgradeAfterReleasingHeader()
     {
-        var (request, _) = await ParseAsync("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        var (request, _) = await ParseAsync("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nNEXT");
 
         request.GetBody(HeaderAccess.Release);
 

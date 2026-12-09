@@ -14,6 +14,12 @@ internal enum BodyState
     Pending,
 
     /// <summary>
+    /// The body was requested on a bodyless request. The reader has not
+    /// moved past the header, so the header remains accessible.
+    /// </summary>
+    Absent,
+
+    /// <summary>
     /// The reader has moved past the header and the body (if any)
     /// can be consumed.
     /// </summary>
