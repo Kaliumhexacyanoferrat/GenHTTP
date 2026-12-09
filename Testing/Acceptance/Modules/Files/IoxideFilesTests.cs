@@ -13,6 +13,7 @@ using GenHTTP.Engine.Ioxide;
 using GenHTTP.Modules.Compression.Algorithms;
 using GenHTTP.Modules.Files;
 using GenHTTP.Modules.Functional;
+using GenHTTP.Modules.IO;
 
 using GenHTTP.Testing.Acceptance.Engine;
 using GenHTTP.Testing.Acceptance.Engine.Ioxide;
@@ -652,6 +653,69 @@ public sealed class IoxideFilesTests
             }
 
             Assert.IsLessThan(300_000L, received);
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task TestARangeGoesOutPieceByPiece()
+    {
+        if (!Engines.IoxideEnabled()) return;
+
+        // Flushed as it is read, a range of a file cut short reaches its client up to the cut; staged whole, none of it does.
+        var dir = Directory.CreateTempSubdirectory();
+
+        var file = Path.Combine(dir.FullName, "large.bin");
+
+        await File.WriteAllBytesAsync(file, new byte[300_000]);
+
+        var port = (ushort)TestHost.NextPort();
+
+        var server = IoxideHost.Create()
+                               .Handler(Assets.From(dir.FullName).RefreshInterval(Timeout.InfiniteTimeSpan))
+                               .RangeSupport()
+                               .Bind(IPAddress.Loopback, port);
+
+        await server.StartAsync();
+
+        try
+        {
+            await using (var cut = new FileStream(file, FileMode.Open, FileAccess.Write))
+            {
+                cut.SetLength(100_000);
+            }
+
+            using var client = new TcpClient();
+
+            await client.ConnectAsync(IPAddress.Loopback, port);
+
+            var stream = client.GetStream();
+
+            await stream.WriteAsync("GET /large.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-299999\r\n\r\n"u8.ToArray());
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            var buffer = new byte[16 * 1024];
+            var received = 0L;
+
+            try
+            {
+                int read;
+
+                while ((read = await stream.ReadAsync(buffer, timeout.Token)) > 0)
+                {
+                    received += read;
+                }
+            }
+            catch (IOException)
+            {
+                // reset rather than closed: ended either way
+            }
+
+            Assert.IsGreaterThan(100_000L, received, "The range was not sent as it was read");
         }
         finally
         {
