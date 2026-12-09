@@ -129,7 +129,7 @@ public sealed class StreamedResponseEndTests
     // The fault goes to the server's logging, so ioxide must not print it to stderr as well.
     private static async Task AssertResponseFailsAsync(Version version)
     {
-        var stderr = await CaptureStandardErrorAsync(() => AssertTransferFailsAsync(version));
+        var stderr = await IoxideStandardError.CaptureAsync(() => AssertTransferFailsAsync(version));
 
         Assert.DoesNotContain(FailingMidBodyContent.Failure, stderr);
     }
@@ -140,31 +140,12 @@ public sealed class StreamedResponseEndTests
     {
         var logging = new FailingSinkLoggerFactory();
 
-        var stderr = await CaptureStandardErrorAsync(() => AssertTransferFailsAsync(version, logging));
+        var stderr = await IoxideStandardError.CaptureAsync(() => AssertTransferFailsAsync(version, logging));
 
         var protocol = version == HttpVersion.Version30 ? "HTTP/3" : "HTTP/2";
 
         Assert.Contains($"Failed to complete {protocol} request", logging.Errors);
         Assert.DoesNotContain(FailingSinkLoggerFactory.Failure, stderr);
-    }
-
-    private static async Task<string> CaptureStandardErrorAsync(Func<Task> action)
-    {
-        var stderr = new StringWriter();
-        var original = Console.Error;
-
-        Console.SetError(stderr);
-
-        try
-        {
-            await action();
-        }
-        finally
-        {
-            Console.SetError(original);
-        }
-
-        return stderr.ToString();
     }
 
     // Where the response fails depends on the client: a reset may overtake the headers it has not read yet.

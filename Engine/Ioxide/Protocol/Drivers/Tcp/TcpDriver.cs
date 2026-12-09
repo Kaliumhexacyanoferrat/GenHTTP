@@ -54,8 +54,9 @@ internal static partial class TcpDriver
                 pipe = new ioxide.TcpConnectionDualPipe(conn);
             }
         }
-        catch
+        catch (Exception e) when (e is IOException or AuthenticationException or ObjectDisposedException)
         {
+            // A handshake that failed, a refusal or a stop; a validator that throws goes on to ioxide, which reports it.
             return;
         }
 

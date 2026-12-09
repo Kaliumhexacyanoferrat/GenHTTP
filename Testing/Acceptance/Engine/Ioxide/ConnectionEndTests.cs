@@ -61,12 +61,34 @@ public sealed class ConnectionEndTests
     }
 
     [IoxideTestMethod]
+    public async Task TestAResponseThatFailsIsReportedByIoxide()
+    {
+        // The server stops inside the capture, so whatever its reactor reports is in.
+        var server = await ServerAsync(new FailingMidBodyHandler());
+
+        var stderr = await IoxideStandardError.CaptureAsync(async () =>
+        {
+            await using (server)
+            {
+                using var connection = await TlsConnection.OpenAsync(server.Port);
+
+                await connection.SendAsync("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+
+                await connection.ReadRecordsAsync();
+            }
+        });
+
+        Assert.Contains("IOX-TCP-002", stderr, "The fault was not reported");
+        Assert.Contains(FailingMidBodyContent.Failure, stderr, "The fault reported was not the content's");
+    }
+
+    [IoxideTestMethod]
     public async Task TestARecordThatFailsToDecryptBeforeTheFirstRequestIsAnsweredWithAnAlert()
     {
         // No ALPN, so the engine reads the first bytes to tell HTTP/2's preface from HTTP/1.1, and that read fails.
         await using var server = await ServerAsync(Layout.Create().Build(), HttpProtocols.Http1AndHttp2);
 
-        var stderr = await CaptureStandardErrorAsync(async () =>
+        var stderr = await IoxideStandardError.CaptureAsync(async () =>
         {
             using var connection = await TlsConnection.OpenAsync(server.Port);
 
@@ -85,27 +107,38 @@ public sealed class ConnectionEndTests
     [IoxideTestMethod]
     public async Task TestAPeerTheValidatorRefusesGetsTheFinAlone()
     {
-        await AssertRefusedAsync(new RefusingValidator(throws: false));
+        var stderr = await AssertRefusedAsync(new RefusingValidator(throws: false));
+
+        Assert.DoesNotContain("IOX-TCP-002", stderr, "A refusal is no fault to report");
     }
 
     [IoxideTestMethod]
-    public async Task TestAValidatorThatThrowsEndsTheConnection()
+    public async Task TestAValidatorThatThrowsEndsTheConnectionAndIsReported()
     {
-        await AssertRefusedAsync(new RefusingValidator(throws: true));
+        var stderr = await AssertRefusedAsync(new RefusingValidator(throws: true));
+
+        Assert.Contains(RefusingValidator.Failure, stderr, "The validator's fault was not reported");
     }
 
     #region Infrastructure
 
-    // The handshake completes, then the engine turns the peer away: with no close_notify, so the client can tell.
-    private static async Task AssertRefusedAsync(ICertificateValidator validator)
+    // The handshake completes, then the engine turns the peer away: with no close_notify, so the client can tell. Returns
+    // the server's stderr.
+    private static async Task<string> AssertRefusedAsync(ICertificateValidator validator)
     {
-        await using var server = await ServerAsync(Layout.Create().Build(), validator: validator);
+        var server = await ServerAsync(Layout.Create().Build(), validator: validator);
 
-        using var connection = await TlsConnection.OpenAsync(server.Port);
+        return await IoxideStandardError.CaptureAsync(async () =>
+        {
+            await using (server)
+            {
+                using var connection = await TlsConnection.OpenAsync(server.Port);
 
-        await connection.SendAsync("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                await connection.SendAsync("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
 
-        CollectionAssert.AreEqual(Array.Empty<byte>(), await connection.ReadRecordsAsync(), "The refused peer was answered");
+                CollectionAssert.AreEqual(Array.Empty<byte>(), await connection.ReadRecordsAsync(), "The refused peer was answered");
+            }
+        });
     }
 
     // An application data record of the right shape whose tag cannot match.
@@ -138,25 +171,6 @@ public sealed class ConnectionEndTests
         await host.StartAsync();
 
         return new RunningServer(host, port);
-    }
-
-    private static async Task<string> CaptureStandardErrorAsync(Func<Task> action)
-    {
-        var stderr = new StringWriter();
-        var original = Console.Error;
-
-        Console.SetError(stderr);
-
-        try
-        {
-            await action();
-        }
-        finally
-        {
-            Console.SetError(original);
-        }
-
-        return stderr.ToString();
     }
 
     private sealed class RunningServer(IServerHost host, ushort port) : IAsyncDisposable
@@ -266,12 +280,14 @@ public sealed class ConnectionEndTests
     /// <summary>Asks for no client certificate, and refuses every peer, or throws.</summary>
     private sealed class RefusingValidator(bool throws) : ICertificateValidator
     {
+        public const string Failure = "The validator failed";
+
         public bool RequireCertificate => false;
 
         public X509RevocationMode RevocationCheck => X509RevocationMode.NoCheck;
 
         public bool Validate(X509Certificate? certificate, X509Chain? chain, SslPolicyErrors policyErrors)
-            => throws ? throw new InvalidOperationException("The validator failed") : false;
+            => throws ? throw new InvalidOperationException(Failure) : false;
     }
 
     #endregion
