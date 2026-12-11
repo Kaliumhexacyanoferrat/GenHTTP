@@ -30,6 +30,7 @@ public sealed partial class Server
 
         if (serverConfig.Quic is { } quic)
         {
+            // Linux checks a wildcard UDP bind against other addresses only while 10 or fewer sockets share the port.
             await ProbePortAsync(ProtocolType.Udp, quic.Port, quic.Address, serverConfig.DualStack, deadline);
         }
     }
