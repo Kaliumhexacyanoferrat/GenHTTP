@@ -76,6 +76,56 @@ public sealed class ReactorStartupTests
     }
 
     [IoxideTestMethod]
+    public async Task TestAServerStartsOnAnotherAddressOfAServedPort()
+    {
+        var port = (ushort)TestHost.NextPort();
+
+        var first = Build(port: port);
+
+        await first.StartAsync();
+
+        try
+        {
+            // loopback as well, but not the address the first serves
+            var second = Create().Bind(IPAddress.Parse("127.0.0.2"), port);
+
+            await second.StartAsync();
+
+            await second.StopAsync();
+        }
+        finally
+        {
+            await first.StopAsync();
+        }
+    }
+
+    [IoxideTestMethod]
+    public async Task TestAPortServedOverIpv4FailsADualStackStart()
+    {
+        var port = (ushort)TestHost.NextPort();
+
+        // 0.0.0.0 alone, which the [::] of a dual-stack server overlaps, as it takes IPv4 clients too
+        var first = Create().Bind(IPAddress.Any, port, dualStack: false);
+
+        await first.StartAsync();
+
+        try
+        {
+            var second = Create().Port(port);
+
+            var e = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await second.StartAsync());
+
+            Assert.AreEqual(SocketError.AddressAlreadyInUse, (e.InnerException as SocketException)?.SocketErrorCode);
+
+            await second.StopAsync();
+        }
+        finally
+        {
+            await first.StopAsync();
+        }
+    }
+
+    [IoxideTestMethod]
     public async Task TestTheReactorsServeOnceStarted()
     {
         var options = new EngineOptions { Reactor = new ReactorOptions { ReactorCount = 2 } };
@@ -153,8 +203,10 @@ public sealed class ReactorStartupTests
     }
 
     private static IServerHost Build(Action<Reactor>? onReactorStart = null, EngineOptions? options = null, ushort? port = null)
+        => Create(onReactorStart, options).Bind(IPAddress.Loopback, port ?? (ushort)TestHost.NextPort());
+
+    private static IServerHost Create(Action<Reactor>? onReactorStart = null, EngineOptions? options = null)
         => Host.Create(onReactorStart, options)
-               .Handler(Layout.Create().Add("ok", Content.From(Resource.FromString("ok"))))
-               .Bind(IPAddress.Loopback, port ?? (ushort)TestHost.NextPort());
+               .Handler(Layout.Create().Add("ok", Content.From(Resource.FromString("ok"))));
 
 }

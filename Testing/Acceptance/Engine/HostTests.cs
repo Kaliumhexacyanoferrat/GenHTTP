@@ -97,6 +97,22 @@ public sealed class HostTests
         await response.AssertStatusAsync(HttpStatusCode.NotFound);
     }
 
+    [TestMethod]
+    [MultiEngineTest]
+    public async Task TestAnExtraPortServedAlreadyFailsTheStart(ServerEngine engine)
+    {
+        await using var first = await TestHost.RunAsync(Layout.Create(), engine: engine);
+
+        await using var second = new TestHost(Layout.Create().Build(), serverEngine: engine);
+
+        // a port nobody serves first, so the one served already is an extra binding
+        second.Host.Bind(null, (ushort)second.Port).Bind(null, (ushort)first.Port);
+
+        var e = await Assert.ThrowsAsync<Exception>(async () => await second.StartAsync());
+
+        Assert.AreEqual(SocketError.AddressAlreadyInUse, SocketErrorOf(e));
+    }
+
     private static SocketError? SocketErrorOf(Exception? e) => e switch
     {
         null => null,
