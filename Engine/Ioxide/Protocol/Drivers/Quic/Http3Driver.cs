@@ -35,7 +35,18 @@ internal static class Http3Driver
         var first = await connection.ReadAsync();
         connection.ResetRead();
 
-        if (first.IsClosed || !TryAdmit(endPoint, connection, out var admitted))
+        if (first.IsClosed)
+        {
+            // No protocol settled means no handshake completed: refused, timed out or given up on.
+            if (connection.NegotiatedProtocol is null)
+            {
+                ClientAuthentication.LogFailure(server, new AuthenticationException("The QUIC handshake did not complete."));
+            }
+
+            return;
+        }
+
+        if (!TryAdmit(server, endPoint, connection, out var admitted))
         {
             return;
         }
@@ -49,16 +60,18 @@ internal static class Http3Driver
 
     // Lets the endpoint's validator have its say on the certificate the handshake verified, as on TCP, and ends the
     // connection if it refuses. A validator that throws goes on to ioxide, which reports it, as on TCP.
-    private static bool TryAdmit(IEndPoint endPoint, QuicConnection connection, out PeerCertificate? certificate)
+    private static bool TryAdmit(IServer server, IEndPoint endPoint, QuicConnection connection, out PeerCertificate? certificate)
     {
         try
         {
             certificate = ClientAuthentication.Admit(endPoint as SecureEndPoint, (connection as QuicEngineConnection)?.PeerCertificateDer);
             return true;
         }
-        catch (AuthenticationException)
+        catch (AuthenticationException e)
         {
+            // Closed first, so a log sink that throws cannot leave the client waiting.
             connection.Close(H3RequestRejected);
+            ClientAuthentication.LogFailure(server, e);
 
             certificate = null;
             return false;

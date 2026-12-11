@@ -5,12 +5,20 @@ using System.Security.Cryptography.X509Certificates;
 using GenHTTP.Api.Infrastructure;
 
 using GenHTTP.Engine.Ioxide.Infrastructure.Endpoints;
+using GenHTTP.Engine.Shared.Types;
+
+using Microsoft.Extensions.Logging;
 
 namespace GenHTTP.Engine.Ioxide.Protocol.Drivers;
 
-/// <summary>What the TCP and QUIC drivers share once a handshake is over: the endpoint's say on the client.</summary>
+/// <summary>
+/// What the TCP and QUIC drivers share once a handshake is over: the endpoint's say on the client, and the warning for one
+/// turned away.
+/// </summary>
 internal static class ClientAuthentication
 {
+    private const string LoggerCategory = "GenHTTP.Engine.Ioxide.Protocol.Drivers.ClientAuthentication";
+
     // Loads the certificate the handshake verified, and lets the endpoint's validator have its say on it. Null for a client
     // let in without one. A refusal throws an AuthenticationException, and a validator that fails throws what it threw.
     internal static PeerCertificate? Admit(SecureEndPoint? endPoint, byte[]? der)
@@ -33,6 +41,18 @@ internal static class ClientAuthentication
         }
 
         return certificate != null ? new PeerCertificate(certificate) : null;
+    }
+
+    // Logs a client whose handshake failed or whom the validator refused, as the Internal engine does. Not once the server
+    // stops, which ends the handshakes still running.
+    internal static void LogFailure(IServer server, Exception e)
+    {
+        if (!server.Running || e is ObjectDisposedException || ConnectionExceptions.IsGracefulDisconnect(e))
+        {
+            return;
+        }
+
+        server.Logging.CreateLogger(LoggerCategory).LogWarning(e, "Failed to authenticate client connection");
     }
 
     // Asks the endpoint's validator about the peer certificate the handshake ended up with.

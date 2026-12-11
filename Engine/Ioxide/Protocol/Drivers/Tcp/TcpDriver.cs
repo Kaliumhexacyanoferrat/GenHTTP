@@ -55,6 +55,7 @@ internal static partial class TcpDriver
         catch (Exception e) when (e is IOException or AuthenticationException or ObjectDisposedException)
         {
             // A handshake that failed, a refusal or a stop; a validator that throws goes on to ioxide, which reports it.
+            ClientAuthentication.LogFailure(server, e);
             return;
         }
 

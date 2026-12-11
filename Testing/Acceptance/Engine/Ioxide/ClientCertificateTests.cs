@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Quic;
 using System.Net.Security;
@@ -13,13 +14,15 @@ using GenHTTP.Engine.Ioxide;
 
 using GenHTTP.Modules.Functional;
 
+using Microsoft.Extensions.Logging;
+
 using Host = GenHTTP.Engine.Ioxide.Host;
 
 namespace GenHTTP.Testing.Acceptance.Engine.Ioxide;
 
 /// <summary>
 /// The certificate a client authenticated with, as the request sees it once the validator has let the client in, over TCP
-/// and QUIC alike, and for as long as a request that was given it still runs.
+/// and QUIC alike, and for as long as a request that was given it still runs; and the warning a client turned away gets.
 /// </summary>
 [TestClass]
 public sealed class ClientCertificateTests
@@ -330,6 +333,143 @@ public sealed class ClientCertificateTests
         await AssertDisposedAsync(seen, "The certificate outlived the last request that held it");
     }
 
+    [IoxideTestMethod]
+    [DataRow("1.1", false)]
+    [DataRow("1.1", true)]
+    [DataRow("3.0", false)]
+    [DataRow("3.0", true)]
+    public async Task TestATurnedAwayClientIsLogged(string version, bool presentsCertificate)
+    {
+        var httpVersion = Version.Parse(version);
+
+        if (httpVersion == HttpVersion.Version30)
+        {
+            RequireQuic();
+        }
+
+        using var clientCertificate = CreateClientCertificate();
+
+        var log = new FailureLog();
+
+        // without a certificate the handshake fails, as one is required; with it the chain check passes and the validator refuses
+        var server = await ServerAsync(Inline.Create().Get(() => "served"), new RefusingValidator(clientCertificate.ExportCertificatePem()),
+                                       httpVersion, log);
+
+        await using (server)
+        {
+            var certificate = presentsCertificate ? clientCertificate : null;
+
+            if (httpVersion == HttpVersion.Version30)
+            {
+                using var client = CreateClient(httpVersion, certificate);
+
+                await Assert.ThrowsAsync<HttpRequestException>(() => client.GetStringAsync(server.Url));
+            }
+            else
+            {
+                // one connection, where HttpClient would retry the request on new ones
+                await AssertRefusedAsync(server.Port, certificate);
+            }
+
+            await log.Logged.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.HasCount(1, log.Reasons, "The client was not logged once");
+        Assert.IsNotNull(log.Reasons.Single(), "The warning does not say why");
+    }
+
+    [IoxideTestMethod]
+    [DataRow("1.1")]
+    [DataRow("3.0")]
+    public async Task TestARefusedClientIsClosedWhenTheLogSinkThrows(string version)
+    {
+        var httpVersion = Version.Parse(version);
+
+        if (httpVersion == HttpVersion.Version30)
+        {
+            RequireQuic();
+        }
+
+        using var clientCertificate = CreateClientCertificate();
+
+        var server = await ServerAsync(Inline.Create().Get(() => "served"), new RefusingValidator(clientCertificate.ExportCertificatePem()),
+                                       httpVersion, new FailureLog(refuses: true));
+
+        // the sink's failure goes on to ioxide, which reports it
+        var stderr = await IoxideStandardError.CaptureAsync(async () =>
+        {
+            await using (server)
+            {
+                if (httpVersion == HttpVersion.Version30)
+                {
+                    using var client = CreateClient(httpVersion, clientCertificate);
+
+                    // a connection left open would keep the client waiting until its timeout, which is no HttpRequestException
+                    await Assert.ThrowsAsync<HttpRequestException>(() => client.GetStringAsync(server.Url));
+                }
+                else
+                {
+                    await AssertRefusedAsync(server.Port, clientCertificate);
+                }
+            }
+        });
+
+        Assert.Contains(FailureLog.Refusal, stderr, "The sink's failure was not reported");
+    }
+
+    [IoxideTestMethod]
+    public async Task TestATcpHandshakeEndedByAStopIsNotLogged()
+    {
+        var log = new FailureLog();
+
+        var server = await ServerAsync(Inline.Create().Get(() => "served"), null, HttpVersion.Version11, log);
+
+        // connects and says nothing, so its handshake waits
+        using var silent = new TcpClient();
+
+        await using (server)
+        {
+            await silent.ConnectAsync(IPAddress.Loopback, server.Port);
+
+            // the one reactor takes connections in turn: once the next one is served, the silent one's handshake has begun
+            using var client = CreateClient(HttpVersion.Version11, null);
+
+            Assert.AreEqual("served", await client.GetStringAsync(server.Url));
+        }
+
+        Assert.IsEmpty(log.Reasons, "A handshake the stop ended was logged as a failure");
+    }
+
+    [IoxideTestMethod]
+    public async Task TestAQuicHandshakeEndedByAStopIsNotLogged()
+    {
+        RequireQuic();
+
+        var log = new FailureLog();
+
+        var server = await ServerAsync(Inline.Create().Get(() => "served"), null, HttpVersion.Version30, log);
+
+        // the client reaches the server through it, but the answers never reach the client, so the handshake waits for the stop
+        using var relay = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+
+        var answered = RelayOneWayAsync(relay, server.Port);
+
+        var client = CreateClient(HttpVersion.Version30, null);
+
+        var pending = client.GetStringAsync($"https://127.0.0.1:{((IPEndPoint)relay.Client.LocalEndPoint!).Port}/");
+
+        await using (server)
+        {
+            await answered.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        client.Dispose();
+
+        await Assert.ThrowsAsync<Exception>(() => pending);
+
+        Assert.IsEmpty(log.Reasons, "A handshake the stop ended was logged as a failure");
+    }
+
     // Completes a handshake, and expects the connection to end without an answer.
     private static async Task AssertRefusedAsync(ushort port, X509Certificate2? clientCertificate = null)
     {
@@ -397,8 +537,9 @@ public sealed class ClientCertificateTests
         return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
     }
 
-    // HTTP/3 alone, or the TCP transports, behind the validator given.
-    private static async Task<RunningServer> ServerAsync(IHandlerBuilder handler, ICertificateValidator validator, Version version)
+    // HTTP/3 alone, or the TCP transports, behind the validator given, on one reactor, which takes connections in turn.
+    private static async Task<RunningServer> ServerAsync(IHandlerBuilder handler, ICertificateValidator? validator, Version version,
+        ILoggerFactory? logging = null)
     {
         var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
 
@@ -406,26 +547,31 @@ public sealed class ClientCertificateTests
 
         var http3 = version == HttpVersion.Version30;
 
-        var host = Host.Create()
+        var host = Host.Create(options: new EngineOptions { Reactor = new ReactorOptions { ReactorCount = 1 } })
                        .Handler(handler)
                        .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key), certificateValidator: validator,
                              httpProtocols: http3 ? HttpProtocols.Http3 : HttpProtocols.Http1AndHttp2);
 
+        if (logging is not null)
+        {
+            host = host.Logging(logging);
+        }
+
         await host.StartAsync();
 
         // 127.0.0.1 for HTTP/3, which a loopback binding is not reachable through ::1 by (see Http3Tests).
-        return new RunningServer(host, http3 ? $"https://127.0.0.1:{port}/" : $"https://localhost:{port}/");
+        return new RunningServer(host, port, http3 ? $"https://127.0.0.1:{port}/" : $"https://localhost:{port}/");
     }
 
     // Asks for exactly the version given, with the certificate given.
-    private static HttpClient CreateClient(Version version, X509Certificate2 clientCertificate)
+    private static HttpClient CreateClient(Version version, X509Certificate2? clientCertificate)
     {
         var handler = new SocketsHttpHandler
         {
             SslOptions = new SslClientAuthenticationOptions
             {
                 RemoteCertificateValidationCallback = (_, _, _, _) => true,
-                ClientCertificates = [clientCertificate],
+                ClientCertificates = clientCertificate is not null ? [clientCertificate] : null,
             },
         };
 
@@ -453,11 +599,97 @@ public sealed class ClientCertificateTests
         }
     }
 
-    private sealed class RunningServer(IServerHost host, string url) : IAsyncDisposable
+    // Passes the client's datagrams on to the server and drops the server's, so no handshake through it completes. Done once
+    // the server has answered, by when the connection and the handler serving it exist.
+    private static Task RelayOneWayAsync(UdpClient relay, ushort port)
     {
+        var server = new IPEndPoint(IPAddress.Loopback, port);
+
+        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    var datagram = await relay.ReceiveAsync();
+
+                    if (datagram.RemoteEndPoint.Equals(server))
+                    {
+                        answered.TrySetResult();
+                    }
+                    else
+                    {
+                        await relay.SendAsync(datagram.Buffer, server);
+                    }
+                }
+            }
+            catch (Exception e) when (e is ObjectDisposedException or SocketException)
+            {
+                // the test is over
+            }
+        });
+
+        return answered.Task;
+    }
+
+    private sealed class RunningServer(IServerHost host, ushort port, string url) : IAsyncDisposable
+    {
+        public ushort Port => port;
+
         public string Url => url;
 
         public async ValueTask DisposeAsync() => await host.StopAsync();
+    }
+
+    /// <summary>
+    /// The warnings the server logs for clients turned away at the handshake, and the reasons they carry; or a sink that
+    /// refuses them.
+    /// </summary>
+    private sealed class FailureLog(bool refuses = false) : ILoggerFactory, ILogger
+    {
+        public const string Refusal = "The log sink refused the entry";
+
+        private const string Failure = "Failed to authenticate client connection";
+
+        private readonly ConcurrentQueue<string?> _reasons = new();
+
+        private readonly TaskCompletionSource _logged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyCollection<string?> Reasons => _reasons;
+
+        public Task Logged => _logged.Task;
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+            // not needed for testing purposes
+        }
+
+        public void Dispose()
+        {
+            // not needed for testing purposes
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning && formatter(state, exception) == Failure)
+            {
+                _reasons.Enqueue(exception?.Message);
+                _logged.TrySetResult();
+
+                if (refuses)
+                {
+                    throw new IOException(Refusal);
+                }
+            }
+        }
     }
 
     /// <summary>Refuses whatever it is given, or throws; with an anchor, asks for a certificate checked against it.</summary>
