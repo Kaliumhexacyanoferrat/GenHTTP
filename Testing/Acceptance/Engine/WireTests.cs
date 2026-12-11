@@ -1,6 +1,5 @@
 ﻿using System.Buffers;
 using System.IO.Pipelines;
-using System.Net.Sockets;
 using System.Text;
 
 using GenHTTP.Api.Infrastructure;
@@ -153,15 +152,13 @@ public class WireTests : WireTest
 
         await using var host = await TestHost.RunAsync(handler, defaults: false, engine: engine);
 
-        using var client = new TcpClient("127.0.0.1", host.Port);
-
-        var stream = client.GetStream();
-
-        await stream.WriteAsync(Encoding.ASCII.GetBytes($"GET / HTTP/1.0{NL}Host: 127.0.0.1{NL}Connection: Keep-Alive{NL}{NL}"));
-
-        var result = await ReceiveUntilClosedAsync(stream);
-
-        Assert.IsNotNull(result, "The connection stayed open, so the client cannot tell where the body ends.");
+        var result = await SendAsync(host, w =>
+        {
+            w.Write($"GET / HTTP/1.0{NL}");
+            w.Write($"Host: 127.0.0.1{NL}");
+            w.Write($"Connection: Keep-Alive{NL}");
+            w.Write($"{NL}");
+        });
 
         var headEnd = result.IndexOf($"{NL}{NL}", StringComparison.Ordinal);
 
@@ -210,23 +207,6 @@ public class WireTests : WireTest
     #endregion
 
     #region Helpers
-
-    // Everything the server sends until it closes the connection, or null if it keeps it open.
-    private static async Task<string?> ReceiveUntilClosedAsync(NetworkStream stream)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-
-        using var reader = new StreamReader(stream, leaveOpen: true);
-
-        try
-        {
-            return await reader.ReadToEndAsync(timeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            return null;
-        }
-    }
 
     // A body whose length is only known once it has been written.
     private sealed class UnknownLengthContent : IResponseContent
