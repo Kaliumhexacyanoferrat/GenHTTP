@@ -1,12 +1,16 @@
 ﻿using System.Buffers;
+using System.IO.Pipelines;
 using System.Net.Sockets;
 using System.Text;
 
 using GenHTTP.Api.Infrastructure;
 using GenHTTP.Api.Protocol;
+using GenHTTP.Engine.Shared.Types;
 using GenHTTP.Modules.Functional;
 using GenHTTP.Modules.IO;
 using GenHTTP.Modules.Layouting;
+
+using NSubstitute;
 
 namespace GenHTTP.Testing.Acceptance.Engine;
 
@@ -169,6 +173,40 @@ public class WireTests : WireTest
         Assert.AreEqual("Hello World", result[(headEnd + 4)..]);
     }
 
+    /// <summary>
+    /// The shared response handler announces no chunked coding to an HTTP/1.0 client, so a body of
+    /// unknown length must not come in chunks either. No engine gives it such a response yet, so the
+    /// handler is driven directly.
+    /// </summary>
+    [TestMethod]
+    public async Task TestNoChunkedBodyForHttp10FromSharedHandler()
+    {
+        var output = new MemoryStream();
+
+        var writer = PipeWriter.Create(output);
+
+        var server = Substitute.For<IServer>();
+
+        // The Server header is cached for the whole process, so it gets the version Internal gives it.
+        server.Version.Returns(typeof(GenHTTP.Engine.Internal.Host).Assembly.GetName().Version?.ToString() ?? "(n/a)");
+
+        var handler = new ResponseHandler(new PipeContext(server, writer));
+
+        var response = new ResponseBuilder().Content(new UnknownLengthContent()).Build();
+
+        Assert.IsTrue(await handler.HandleAsync(null, response, HttpProtocol.Http10, keepAlive: false, headRequest: false));
+
+        await writer.FlushAsync();
+
+        var result = Encoding.ASCII.GetString(output.ToArray());
+
+        var headEnd = result.IndexOf($"{NL}{NL}", StringComparison.Ordinal);
+
+        Assert.IsFalse(result[..headEnd].Contains("Transfer-Encoding", StringComparison.OrdinalIgnoreCase), result);
+
+        Assert.AreEqual("Hello World", result[(headEnd + 4)..]);
+    }
+
     #endregion
 
     #region Helpers
@@ -207,6 +245,18 @@ public class WireTests : WireTest
             sink.Writer.Write("Hello World"u8);
             return ValueTask.CompletedTask;
         }
+
+    }
+
+    // A connection that is only its writer, to see the bytes the shared response handler writes.
+    private sealed class PipeContext(IServer server, PipeWriter writer) : IClientContext
+    {
+
+        public IServer Server => server;
+
+        public Stream Stream => Stream.Null;
+
+        public PipeWriter Writer => writer;
 
     }
 
