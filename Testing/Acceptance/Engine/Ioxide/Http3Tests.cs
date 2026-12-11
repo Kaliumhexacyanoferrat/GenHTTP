@@ -123,6 +123,48 @@ public sealed class Http3Tests
     }
 
     [IoxideTestMethod]
+    public async Task TestHttp3HostCertificatesRotateOnARunningServer()
+    {
+        if (!QuicConnection.IsSupported)
+        {
+            Assert.Inconclusive("QUIC is not supported on this machine (msquic missing).");
+        }
+
+        var dir = IoxideCertificates.Isolated();
+
+        var (defaultCertificate, defaultKey) = IoxideCertificates.Create("localhost", dir);
+        var (alpha, alphaKey) = IoxideCertificates.Create("alpha.localhost", dir);
+
+        var certificates = new HostCertificateProvider(defaultCertificate, defaultKey).Add("alpha.localhost", alpha, alphaKey);
+
+        var port = (ushort)TestHost.NextPort();
+
+        var server = Build().Bind(IPAddress.Loopback, port, certificates, httpProtocols: HttpProtocols.Http3);
+
+        await server.StartAsync();
+
+        try
+        {
+            var before = await CertificateAsync(port, "alpha.localhost");
+
+            Assert.AreEqual("CN=alpha.localhost", before.Subject, "the name was not served its own certificate");
+
+            IoxideCertificates.Create("alpha.localhost", dir);
+
+            (server.Instance as IoxideServer)!.ReloadCertificates();
+
+            var after = await CertificateAsync(port, "alpha.localhost");
+
+            Assert.AreEqual("CN=alpha.localhost", after.Subject, "the name lost its own certificate");
+            Assert.AreNotEqual(before.Serial, after.Serial, "the name is still served the certificate it started with");
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    [IoxideTestMethod]
     public async Task TestHttp3SharesItsPortNumberWithTcp()
     {
         // The arrangement a browser can actually reach: TCP and QUIC on the same port number, since
@@ -387,6 +429,40 @@ public sealed class Http3Tests
         {
             return false;
         }
+    }
+
+    // The certificate an HTTP/3 client is served for a name, which it sends as SNI: the Host header's, over QUIC too.
+    private static async Task<(string Subject, string Serial)> CertificateAsync(ushort port, string host)
+    {
+        (string Subject, string Serial)? served = null;
+
+        using var handler = new SocketsHttpHandler
+        {
+            SslOptions = new SslClientAuthenticationOptions
+            {
+                RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                {
+                    served = certificate is not null ? (certificate.Subject, certificate.GetSerialNumberString()) : null;
+                    return true;
+                },
+            },
+        };
+
+        using var client = new HttpClient(handler);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://127.0.0.1:{port}/ok")
+        {
+            Version = HttpVersion.Version30,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+
+        request.Headers.Host = host;
+
+        using var response = await client.SendAsync(request);
+
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+
+        return served ?? throw new InvalidOperationException($"Port {port} served no certificate for {host}.");
     }
 
     // The SETTINGS frame the server's control stream opens with, one of the unidirectional streams it opens itself
