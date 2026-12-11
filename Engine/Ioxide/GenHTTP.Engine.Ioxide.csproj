@@ -16,7 +16,7 @@
 
     <ProjectReference Include="..\..\Modules\IO\GenHTTP.Modules.IO.csproj" />
 
-    <PackageReference Include="ioxide" Version="0.15.251" />
+    <PackageReference Include="ioxide" Version="0.37.764" />
     
     <PackageReference Include="ioxide.http2" Version="0.15.251" />
     <PackageReference Include="ioxide.ngtcp2" Version="0.15.251" />
