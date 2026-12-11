@@ -36,6 +36,8 @@ internal static class StreamedResponder
 
     private static readonly ReadOnlyMemory<byte> ServerValue = "ioxide-genhttp"u8.ToArray();
 
+    private static readonly ReadOnlyMemory<byte> DateName = "date"u8.ToArray();
+
     // The headers HTTP/2 and HTTP/3 treat as malformed, so they must not be forwarded (RFC 9113
     // 8.2.2, RFC 9114 4.2). Held as ByteStrings, which compare against a header name case-insensitively.
     private static readonly ByteString[] ConnectionSpecific =
@@ -49,12 +51,14 @@ internal static class StreamedResponder
         new("content-length"),
     ];
 
-    // The response head as both protocols want it: connection-specific fields dropped, content fields
-    // filled in. Built into the exchange's own list and content-length buffer, so a response with a
-    // known length allocates nothing here.
+    // The response head as both protocols want it: connection-specific fields dropped, the date and
+    // content fields filled in. Built into the exchange's own list and content-length buffer, so a
+    // response with a known length allocates nothing here.
     internal static StreamedResponseData BuildHeaders(IResponse response, StreamedRequest exchange)
     {
         var headers = exchange.ResponseHeaders;
+
+        var hasDate = false;
 
         for (var i = 0; i < response.Headers.Count; i++)
         {
@@ -63,10 +67,18 @@ internal static class StreamedResponder
             if (!IsConnectionSpecific(header.Key))
             {
                 headers.Add((LowercaseName(header.Key, exchange), header.Value));
+
+                hasDate |= header.Key == KnownHeaders.Date;
             }
         }
 
         headers.Add((ServerName, ServerValue));
+
+        // A handler's own date goes out instead, as it does over HTTP/1.1.
+        if (!hasDate)
+        {
+            headers.Add((DateName, Http1DateHeader.GetFieldValue()));
+        }
 
         if (response.Content is { } content)
         {
