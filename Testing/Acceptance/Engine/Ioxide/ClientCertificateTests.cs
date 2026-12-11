@@ -4,6 +4,7 @@ using System.Net.Quic;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -303,15 +304,13 @@ public sealed class ClientCertificateTests
         {
             var certificate = presentsCertificate ? clientCertificate : null;
 
+            // one connection, where HttpClient would retry the request on new ones
             if (httpVersion == HttpVersion.Version30)
             {
-                using var client = CreateClient(httpVersion, certificate);
-
-                await Assert.ThrowsAsync<HttpRequestException>(() => client.GetStringAsync(server.Url));
+                await AssertRefusedOverHttp3Async(server.Port, certificate);
             }
             else
             {
-                // one connection, where HttpClient would retry the request on new ones
                 await AssertRefusedAsync(server.Port, certificate);
             }
 
@@ -456,8 +455,8 @@ public sealed class ClientCertificateTests
     }
 
     // Sends a request as the client's first and only stream, so the server has it in hand before the validator rules, and
-    // expects the connection to end without an answer; returns the HTTP/3 error code it was closed with.
-    private static async Task<long?> AssertRefusedOverHttp3Async(ushort port, X509Certificate2 clientCertificate)
+    // expects the connection to end without an answer; returns the HTTP/3 error code it was closed with, if it got that far.
+    private static async Task<long?> AssertRefusedOverHttp3Async(ushort port, X509Certificate2? clientCertificate)
     {
         var options = new QuicClientConnectionOptions
         {
@@ -472,7 +471,7 @@ public sealed class ClientCertificateTests
                 ApplicationProtocols = [SslApplicationProtocol.Http3],
                 TargetHost = "localhost",
                 RemoteCertificateValidationCallback = (_, _, _, _) => true,
-                ClientCertificates = [clientCertificate],
+                ClientCertificates = clientCertificate != null ? [clientCertificate] : null,
             },
         };
 
@@ -507,6 +506,10 @@ public sealed class ClientCertificateTests
         catch (QuicException e)
         {
             code = e.ApplicationErrorCode;
+        }
+        catch (AuthenticationException)
+        {
+            // the server failed the handshake
         }
 
         Assert.AreEqual(0, answered, "The refused client was answered");
