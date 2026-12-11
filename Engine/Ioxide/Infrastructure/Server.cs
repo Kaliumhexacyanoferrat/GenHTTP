@@ -401,9 +401,15 @@ public sealed partial class Server : IServer
                 reactor.Stop();
             }
 
-            foreach (var thread in threads)
+            for (var i = 0; i < threads.Length; i++)
             {
-                thread.Join(TimeSpan.FromSeconds(5));
+                if (!threads[i].Join(TimeSpan.FromSeconds(5)))
+                {
+                    _logger.LogWarning(
+                        "Reactor {Reactor} did not stop within 5s and may still hold its ports, so a server started on them fails until it does. "
+                        + "Something is blocking its thread, such as a handler doing synchronous work.",
+                        i);
+                }
             }
         });
 
