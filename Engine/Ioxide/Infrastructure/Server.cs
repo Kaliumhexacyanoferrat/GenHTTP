@@ -86,8 +86,9 @@ public sealed partial class Server : IServer
 
 #endregion
 
-    // Starts a reactor per thread and waits until every one of them is listening. A reactor that
-    // cannot start fails the start with its reason, once the others are stopped again.
+    // Starts a reactor per thread and waits until every one of them is listening. A port another
+    // server serves already fails the start before any reactor runs; a reactor that cannot start
+    // fails it with its reason, once the others are stopped again.
     public async ValueTask StartAsync()
     {
         await PrepareHandlerAsync();
@@ -167,6 +168,18 @@ public sealed partial class Server : IServer
                     ? quicConnection => Http3Driver.RunAsync(this, _quicEndPoint!, quicConnection, _h3Options!)
                     : null
             };
+        }
+
+        // After the reactors are built, so a configuration they refuse is reported whatever holds the ports.
+        try
+        {
+            await ProbePortsAsync(serverConfig);
+        }
+        catch
+        {
+            // Releases the QUIC engine BuildServerConfig may have built.
+            await DisposeAsync();
+            throw;
         }
 
         _reactors = reactors;

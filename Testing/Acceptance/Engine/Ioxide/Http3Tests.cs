@@ -427,6 +427,86 @@ public sealed class Http3Tests
         }
     }
 
+    [IoxideTestMethod]
+    public async Task TestAnHttp3PortServedAlreadyFailsTheStart()
+    {
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var first = Build().Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key),
+                                 httpProtocols: HttpProtocols.Http3);
+
+        await first.StartAsync();
+
+        try
+        {
+            // only the UDP port is served, by sockets the second's could share it with through SO_REUSEPORT
+            var second = Build().Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key),
+                                      httpProtocols: HttpProtocols.Http3);
+
+            var e = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await second.StartAsync());
+
+            Assert.AreEqual(SocketError.AddressAlreadyInUse, (e.InnerException as SocketException)?.SocketErrorCode);
+
+            await second.StopAsync();
+        }
+        finally
+        {
+            await first.StopAsync();
+        }
+    }
+
+    [IoxideTestMethod]
+    public async Task TestAnHttp3PortTakenAlreadyFailsTheStart()
+    {
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        // a UDP socket with SO_REUSEADDR and SO_REUSEPORT shares its port with any socket that sets either: only a check
+        // that sets neither finds it
+        using var taken = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+
+        taken.SetRawSocketOption(1, 2, BitConverter.GetBytes(1)); // SOL_SOCKET, SO_REUSEADDR
+        taken.SetRawSocketOption(1, 15, BitConverter.GetBytes(1)); // SOL_SOCKET, SO_REUSEPORT
+        taken.Bind(new IPEndPoint(IPAddress.Loopback, port));
+
+        var server = Build().Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key),
+                                  httpProtocols: HttpProtocols.Http3);
+
+        var e = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await server.StartAsync());
+
+        Assert.AreEqual(SocketError.AddressAlreadyInUse, (e.InnerException as SocketException)?.SocketErrorCode);
+
+        await server.StopAsync();
+    }
+
+    [IoxideTestMethod]
+    public async Task TestHttp3RestartsOnItsPort()
+    {
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var server = Build().Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key),
+                                  httpProtocols: HttpProtocols.Http3);
+
+        await server.StartAsync();
+
+        try
+        {
+            // the stopped reactors' UDP sockets stay bound until the kernel tears their rings down, about 50 ms later
+            await server.RestartAsync();
+
+            Assert.IsFalse(CanBindUdp(IPAddress.Loopback, port), "the restarted server does not hold its port");
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
     private static bool CanBindUdp(IPAddress address, ushort port)
     {
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
