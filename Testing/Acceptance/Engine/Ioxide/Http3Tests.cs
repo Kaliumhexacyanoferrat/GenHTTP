@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Quic;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 
 using GenHTTP.Api.Infrastructure;
 
@@ -240,6 +241,112 @@ public sealed class Http3Tests
     }
 
     [IoxideTestMethod]
+    public async Task TestHttp3DropsAHandshakeThatOutlastsItsTimeout()
+    {
+        if (!QuicConnection.IsSupported)
+        {
+            Assert.Inconclusive("QUIC is not supported on this machine (msquic missing).");
+        }
+
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var options = new EngineOptions { Quic = new QuicTransportOptions { HandshakeTimeoutMs = 500 } };
+
+        var server = Host.Create(options: options)
+                         .Handler(Layout.Create().Add("ok", Content.From(Resource.FromString("ok"))))
+                         .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key),
+                               httpProtocols: HttpProtocols.Http3);
+
+        await server.StartAsync();
+
+        try
+        {
+            // A client that takes two seconds over the server's certificate holds its handshake open that long, which the
+            // default of 10 s would wait out.
+            using var handler = new SocketsHttpHandler
+            {
+                SslOptions = new SslClientAuthenticationOptions
+                {
+                    RemoteCertificateValidationCallback = (_, _, _, _) =>
+                    {
+                        Thread.Sleep(TimeSpan.FromSeconds(2));
+                        return true;
+                    },
+                },
+            };
+
+            using var client = new HttpClient(handler)
+            {
+                DefaultRequestVersion = HttpVersion.Version30,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+
+            await Assert.ThrowsAsync<HttpRequestException>(async () => await client.GetAsync($"https://127.0.0.1:{port}/ok"));
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    [IoxideTestMethod]
+    [SupportedOSPlatform("linux")]
+    public async Task TestHttp3AdvertisesTheQpackOptions()
+    {
+        if (!QuicConnection.IsSupported)
+        {
+            Assert.Inconclusive("QUIC is not supported on this machine (msquic missing).");
+        }
+
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var options = new EngineOptions { Http3 = new Http3Options { QpackDynamicTableCapacity = 4096, QpackBlockedStreams = 100 } };
+
+        var server = Host.Create(options: options)
+                         .Handler(Layout.Create().Add("ok", Content.From(Resource.FromString("ok"))))
+                         .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key),
+                               httpProtocols: HttpProtocols.Http3);
+
+        await server.StartAsync();
+
+        try
+        {
+            await using var connection = await QuicConnection.ConnectAsync(new QuicClientConnectionOptions
+            {
+                RemoteEndPoint = new IPEndPoint(IPAddress.Loopback, port),
+                DefaultStreamErrorCode = 0x100, // H3_NO_ERROR
+                DefaultCloseErrorCode = 0x100,
+                MaxInboundUnidirectionalStreams = 3,
+                ClientAuthenticationOptions = new SslClientAuthenticationOptions
+                {
+                    ApplicationProtocols = [SslApplicationProtocol.Http3],
+                    TargetHost = "localhost",
+                    RemoteCertificateValidationCallback = (_, _, _, _) => true,
+                },
+            });
+
+            // The client's control stream, with SETTINGS of its own and none in them: the server opens its streams once
+            // the client has sent something.
+            await using var control = await connection.OpenOutboundStreamAsync(QuicStreamType.Unidirectional);
+
+            await control.WriteAsync(new byte[] { 0x00, 0x04, 0x00 });
+
+            var settings = await ReadSettingsAsync(connection);
+
+            Assert.AreEqual(4096, settings.GetValueOrDefault(0x01), "SETTINGS_QPACK_MAX_TABLE_CAPACITY");
+            Assert.AreEqual(100, settings.GetValueOrDefault(0x07), "SETTINGS_QPACK_BLOCKED_STREAMS");
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    [IoxideTestMethod]
     public async Task TestHttp3LoopbackBindingLeavesOtherAddressesFree()
     {
         // As BindingTests checks for TCP: the QUIC listener of a loopback binding holds its port on 127.0.0.1 alone, so
@@ -280,6 +387,88 @@ public sealed class Http3Tests
         {
             return false;
         }
+    }
+
+    // The SETTINGS frame the server's control stream opens with, one of the unidirectional streams it opens itself
+    // (RFC 9114 6.2.1, 7.2.4).
+    [SupportedOSPlatform("linux")]
+    private static async Task<Dictionary<long, long>> ReadSettingsAsync(QuicConnection connection)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        // Kept open until the settings are read: a QPACK stream the client stops reading is a connection error.
+        var streams = new List<QuicStream>();
+
+        try
+        {
+            while (true)
+            {
+                var stream = await connection.AcceptInboundStreamAsync(timeout.Token);
+
+                streams.Add(stream);
+
+                if (await ReadVarIntAsync(stream, timeout.Token) != 0x00)
+                {
+                    continue;
+                }
+
+                Assert.AreEqual(0x04, await ReadVarIntAsync(stream, timeout.Token), "the control stream does not open with SETTINGS");
+
+                var payload = new byte[await ReadVarIntAsync(stream, timeout.Token)];
+
+                await stream.ReadExactlyAsync(payload, timeout.Token);
+
+                var settings = new Dictionary<long, long>();
+
+                for (var offset = 0; offset < payload.Length;)
+                {
+                    var id = ReadVarInt(payload, ref offset);
+
+                    settings[id] = ReadVarInt(payload, ref offset);
+                }
+
+                return settings;
+            }
+        }
+        finally
+        {
+            foreach (var stream in streams)
+            {
+                await stream.DisposeAsync();
+            }
+        }
+    }
+
+    // A QUIC variable-length integer: the top two bits of the first byte give its length (RFC 9000 16).
+    private static async Task<long> ReadVarIntAsync(Stream stream, CancellationToken token)
+    {
+        var bytes = new byte[8];
+
+        await stream.ReadExactlyAsync(bytes.AsMemory(0, 1), token);
+
+        var length = 1 << (bytes[0] >> 6);
+
+        await stream.ReadExactlyAsync(bytes.AsMemory(1, length - 1), token);
+
+        var offset = 0;
+
+        return ReadVarInt(bytes, ref offset);
+    }
+
+    private static long ReadVarInt(byte[] bytes, ref int offset)
+    {
+        var length = 1 << (bytes[offset] >> 6);
+
+        long value = bytes[offset] & 0x3f;
+
+        for (var i = 1; i < length; i++)
+        {
+            value = (value << 8) | bytes[offset + i];
+        }
+
+        offset += length;
+
+        return value;
     }
 
     private static IServerHost Build()
