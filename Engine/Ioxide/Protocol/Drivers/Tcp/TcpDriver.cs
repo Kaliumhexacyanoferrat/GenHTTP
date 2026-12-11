@@ -156,7 +156,8 @@ internal static partial class TcpDriver
         return validator.Validate(certificate, chain, SslPolicyErrors.None);
     }
 
-    // Peeks for the HTTP/2 preface without consuming it, so a prior-knowledge client is recognised.
+    // Peeks for the HTTP/2 preface without consuming it, so a prior-knowledge client is recognised. Decides as the bytes
+    // arrive, so a request shorter than the preface is answered: the first byte that differs from it settles HTTP/1.x.
     private static async ValueTask<bool> StartsWithPrefaceAsync(PipeReader reader)
     {
         while (true)
@@ -164,24 +165,20 @@ internal static partial class TcpDriver
             var result = await reader.ReadAsync();
             var buffer = result.Buffer;
 
-            if (buffer.Length >= Preface.Length)
-            {
-                Span<byte> head = stackalloc byte[Preface.Length];
-                buffer.Slice(0, Preface.Length).CopyTo(head);
+            var length = (int)Math.Min(buffer.Length, Preface.Length);
 
+            var prefix = new SequenceReader<byte>(buffer).IsNext(Preface.Span[..length]);
+
+            if (!prefix || length == Preface.Length || result.IsCompleted)
+            {
                 // Nothing consumed AND nothing examined: marking these examined would tell the
                 // pipe we want more, and the protocol reading next would block on data already here.
                 reader.AdvanceTo(buffer.Start, buffer.Start);
 
-                return head.SequenceEqual(Preface.Span);
+                return prefix && length == Preface.Length;
             }
 
             reader.AdvanceTo(buffer.Start, buffer.End);
-
-            if (result.IsCompleted)
-            {
-                return false;
-            }
         }
     }
 

@@ -85,14 +85,15 @@ public sealed class ConnectionEndTests
     [IoxideTestMethod]
     public async Task TestARecordThatFailsToDecryptBeforeTheFirstRequestIsAnsweredWithAnAlert()
     {
-        // No ALPN, so the engine reads the first bytes to tell HTTP/2's preface from HTTP/1.1, and that read fails.
+        // No ALPN, so the engine reads the first bytes to tell HTTP/2's preface from HTTP/1.1: a start of the preface keeps
+        // it reading, and that read fails.
         await using var server = await ServerAsync(Layout.Create().Build(), HttpProtocols.Http1AndHttp2);
 
         var stderr = await IoxideStandardError.CaptureAsync(async () =>
         {
             using var connection = await TlsConnection.OpenAsync(server.Port);
 
-            await connection.SendAsync("GET / HTTP/1.1\r\n");
+            await connection.SendAsync("PRI * HTTP/2.0\r\n");
 
             await connection.SendRawAsync(UndecryptableRecord());
 
