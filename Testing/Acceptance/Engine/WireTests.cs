@@ -171,6 +171,43 @@ public class WireTests : WireTest
     }
 
     /// <summary>
+    /// A HEAD response has no body that only the end of the connection could end, so an HTTP/1.0 client
+    /// that asked to keep its connection keeps it, also for content whose length is not known up front.
+    /// </summary>
+    [TestMethod]
+    [MultiEngineTest]
+    public async Task TestKeepAliveForHttp10Head(ServerEngine engine)
+    {
+        if (engine == ServerEngine.Internal)
+        {
+            Assert.Inconclusive("Internal answers an HTTP/1.0 request as it would an HTTP/1.1 one (#991).");
+        }
+
+        var handler = Inline.Create().Get((IRequest request) => request.Respond().Content(new UnknownLengthContent()).Build());
+
+        await using var host = await TestHost.RunAsync(handler, defaults: false, engine: engine);
+
+        var result = await SendAsync(host, w =>
+        {
+            w.Write($"HEAD / HTTP/1.0{NL}");
+            w.Write($"Host: 127.0.0.1{NL}");
+            w.Write($"Connection: Keep-Alive{NL}");
+            w.Write($"{NL}");
+
+            w.Write($"GET / HTTP/1.0{NL}");
+            w.Write($"Host: 127.0.0.1{NL}");
+            w.Write($"{NL}");
+        });
+
+        var responses = result.Split("HTTP/1.1 ")[1..];
+
+        Assert.AreEqual(2, responses.Length, result);
+
+        Assert.IsTrue(responses[0].Contains("Connection: Keep-Alive", StringComparison.OrdinalIgnoreCase), result);
+        Assert.IsFalse(responses[0].Contains("Transfer-Encoding", StringComparison.OrdinalIgnoreCase), result);
+    }
+
+    /// <summary>
     /// The shared response handler announces no chunked coding to an HTTP/1.0 client, so a body of
     /// unknown length must not come in chunks either. No engine gives it such a response yet, so the
     /// handler is driven directly.
