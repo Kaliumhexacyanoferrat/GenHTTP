@@ -15,8 +15,9 @@ using Host = GenHTTP.Engine.Ioxide.Host;
 namespace GenHTTP.Testing.Acceptance.Engine.Ioxide;
 
 /// <summary>
-/// A reactor that cannot start fails the server start with its reason, instead of ending the
-/// process from the reactor's thread or leaving a server that listens one reactor short.
+/// A start that cannot go through fails with its reason: a port another server holds, before any
+/// reactor runs, and a reactor that cannot start, instead of ending the process from the reactor's
+/// thread or leaving a server that listens one reactor short.
 /// </summary>
 [TestClass]
 public sealed class ReactorStartupTests
@@ -58,7 +59,7 @@ public sealed class ReactorStartupTests
     {
         var port = (ushort)TestHost.NextPort();
 
-        // a listener without SO_REUSEPORT, which the reactors' listeners cannot share the port with
+        // a listener without SO_REUSEPORT, which the check of the ports finds before any reactor runs
         using var taken = new TcpListener(IPAddress.Any, port);
 
         taken.Start();
@@ -67,7 +68,9 @@ public sealed class ReactorStartupTests
 
         var server = Build(options: options, port: port);
 
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await server.StartAsync());
+        var e = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await server.StartAsync());
+
+        Assert.AreEqual(SocketError.AddressAlreadyInUse, (e.InnerException as SocketException)?.SocketErrorCode);
 
         await server.StopAsync();
     }
