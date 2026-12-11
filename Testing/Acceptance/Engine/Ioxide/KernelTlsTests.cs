@@ -130,7 +130,8 @@ public sealed class KernelTlsTests
     [DataRow(true)]
     public async Task TestKernelTlsServesAPortBoundWithTheDefaults(bool kernelRx)
     {
-        await using var server = await DefaultBindingServerAsync(kernelRx);
+        await using var server = await ServerAsync(Layout.Create().Add("ok", Content.From(Resource.FromString("ok"))), kernelTx: true, kernelRx,
+                                                   defaultBinding: true);
 
         using var client = server.CreateClient();
 
@@ -152,7 +153,7 @@ public sealed class KernelTlsTests
     [IoxideTestMethod]
     public async Task TestATls12ClientIsRefusedOnAPortBoundWithTheDefaults()
     {
-        await using var server = await DefaultBindingServerAsync(kernelRx: false);
+        await using var server = await ServerAsync(Layout.Create(), kernelTx: true, kernelRx: false, defaultBinding: true);
 
         Assert.AreEqual(SslProtocols.Tls13, await HandshakeAsync(server.Port, SslProtocols.None));
 
@@ -225,46 +226,27 @@ public sealed class KernelTlsTests
 
     #region Infrastructure
 
-    private static async Task<RunningServer> ServerAsync(IHandlerBuilder handler, bool kernelTx, bool kernelRx)
+    // Bound for TLS 1.3 alone, which is all kTLS serves, and HTTP/1.1; with defaultBinding, as an application binds a port
+    // instead: Bind's default protocols are TLS 1.2 and 1.3, and HTTP/1.1 and HTTP/2.
+    private static async Task<RunningServer> ServerAsync(IHandlerBuilder handler, bool kernelTx, bool kernelRx, bool defaultBinding = false)
     {
-        if (kernelTx && !IoxideKernelTls.Available())
+        if (kernelTx)
         {
-            Assert.Inconclusive("The kernel's tls module is not loaded (modprobe tls).");
+            RequireKernelTls();
         }
 
         var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
 
         var port = (ushort)TestHost.NextPort();
 
-        var options = new EngineOptions
-        {
-            Reactor = new ReactorOptions { ReactorCount = 2 },
-            Tcp = new TcpTransportOptions { TxKernelTls = kernelTx, RxKernelTls = kernelRx },
-        };
+        var certificates = new FileCertificateProvider(certificate, key);
 
-        // kTLS is TLS 1.3 only
-        var host = Host.Create(options: options)
-                       .Handler(handler)
-                       .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key), SslProtocols.Tls13,
-                             httpProtocols: HttpProtocols.Http1);
+        var host = Host.Create(options: KernelTlsOptions(kernelTx, kernelRx))
+                       .Handler(handler);
 
-        await host.StartAsync();
-
-        return new RunningServer(host, port);
-    }
-
-    // A port bound as an application binds one: Bind's default protocols are TLS 1.2 and 1.3, and HTTP/1.1 and HTTP/2.
-    private static async Task<RunningServer> DefaultBindingServerAsync(bool kernelRx)
-    {
-        RequireKernelTls();
-
-        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
-
-        var port = (ushort)TestHost.NextPort();
-
-        var host = Host.Create(options: KernelTlsOptions(kernelTx: true, kernelRx))
-                       .Handler(Layout.Create().Add("ok", Content.From(Resource.FromString("ok"))))
-                       .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key));
+        host = defaultBinding
+            ? host.Bind(IPAddress.Loopback, port, certificates)
+            : host.Bind(IPAddress.Loopback, port, certificates, SslProtocols.Tls13, httpProtocols: HttpProtocols.Http1);
 
         await host.StartAsync();
 
