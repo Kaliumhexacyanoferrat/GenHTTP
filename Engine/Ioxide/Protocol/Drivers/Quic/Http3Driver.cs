@@ -13,6 +13,8 @@ using GenHTTP.Engine.Ioxide.Infrastructure.Endpoints;
 using GenHTTP.Engine.Ioxide.Protocol.Requests;
 using GenHTTP.Engine.Ioxide.Protocol.Responses;
 
+using Microsoft.Extensions.Logging;
+
 namespace GenHTTP.Engine.Ioxide.Protocol.Drivers.Quic;
 
 /// <summary>Serves HTTP/3 on one QUIC connection, a handler call per stream.</summary>
@@ -37,10 +39,11 @@ internal static class Http3Driver
 
         if (first.IsClosed)
         {
-            // No protocol settled means no handshake completed: refused, timed out or given up on.
+            // No protocol settled means no handshake completed: refused, timed out or given up on. Only a debug entry, as
+            // ioxide does not say which, and a single datagram from any address, forged or not, opens such a connection.
             if (connection.NegotiatedProtocol is null)
             {
-                ClientAuthentication.LogFailure(server, new AuthenticationException("The QUIC handshake did not complete."));
+                ClientAuthentication.LogFailure(server, new AuthenticationException("The QUIC handshake did not complete."), LogLevel.Debug);
             }
 
             return;

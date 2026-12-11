@@ -334,11 +334,11 @@ public sealed class ClientCertificateTests
     }
 
     [IoxideTestMethod]
-    [DataRow("1.1", false)]
-    [DataRow("1.1", true)]
-    [DataRow("3.0", false)]
-    [DataRow("3.0", true)]
-    public async Task TestATurnedAwayClientIsLogged(string version, bool presentsCertificate)
+    [DataRow("1.1", false, LogLevel.Warning)]
+    [DataRow("1.1", true, LogLevel.Warning)]
+    [DataRow("3.0", false, LogLevel.Debug)]
+    [DataRow("3.0", true, LogLevel.Warning)]
+    public async Task TestATurnedAwayClientIsLogged(string version, bool presentsCertificate, LogLevel level)
     {
         var httpVersion = Version.Parse(version);
 
@@ -351,7 +351,8 @@ public sealed class ClientCertificateTests
 
         var log = new FailureLog();
 
-        // without a certificate the handshake fails, as one is required; with it the chain check passes and the validator refuses
+        // without a certificate the handshake fails, as one is required; with it the chain check passes and the validator refuses.
+        // A QUIC handshake that fails is only a debug entry, as ioxide does not say why, and a single datagram starts one.
         var server = await ServerAsync(Inline.Create().Get(() => "served"), new RefusingValidator(clientCertificate.ExportCertificatePem()),
                                        httpVersion, log);
 
@@ -374,8 +375,12 @@ public sealed class ClientCertificateTests
             await log.Logged.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
-        Assert.HasCount(1, log.Reasons, "The client was not logged once");
-        Assert.IsNotNull(log.Reasons.Single(), "The warning does not say why");
+        Assert.HasCount(1, log.Entries, "The client was not logged once");
+
+        var (logged, reason) = log.Entries.Single();
+
+        Assert.AreEqual(level, logged, "The client was logged at another level");
+        Assert.IsNotNull(reason, "The entry does not say why");
     }
 
     [IoxideTestMethod]
@@ -437,7 +442,7 @@ public sealed class ClientCertificateTests
             Assert.AreEqual("served", await client.GetStringAsync(server.Url));
         }
 
-        Assert.IsEmpty(log.Reasons, "A handshake the stop ended was logged as a failure");
+        Assert.IsEmpty(log.Entries, "A handshake the stop ended was logged as a failure");
     }
 
     [IoxideTestMethod]
@@ -467,7 +472,7 @@ public sealed class ClientCertificateTests
 
         await Assert.ThrowsAsync<Exception>(() => pending);
 
-        Assert.IsEmpty(log.Reasons, "A handshake the stop ended was logged as a failure");
+        Assert.IsEmpty(log.Entries, "A handshake the stop ended was logged as a failure");
     }
 
     // Completes a handshake, and expects the connection to end without an answer.
@@ -644,8 +649,8 @@ public sealed class ClientCertificateTests
     }
 
     /// <summary>
-    /// The warnings the server logs for clients turned away at the handshake, and the reasons they carry; or a sink that
-    /// refuses them.
+    /// The entries the server logs for clients turned away at the handshake, with their level and the reason they carry; or a
+    /// sink that refuses them.
     /// </summary>
     private sealed class FailureLog(bool refuses = false) : ILoggerFactory, ILogger
     {
@@ -653,11 +658,11 @@ public sealed class ClientCertificateTests
 
         private const string Failure = "Failed to authenticate client connection";
 
-        private readonly ConcurrentQueue<string?> _reasons = new();
+        private readonly ConcurrentQueue<(LogLevel Level, string? Reason)> _entries = new();
 
         private readonly TaskCompletionSource _logged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public IReadOnlyCollection<string?> Reasons => _reasons;
+        public IReadOnlyCollection<(LogLevel Level, string? Reason)> Entries => _entries;
 
         public Task Logged => _logged.Task;
 
@@ -679,9 +684,9 @@ public sealed class ClientCertificateTests
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            if (logLevel == LogLevel.Warning && formatter(state, exception) == Failure)
+            if (formatter(state, exception) == Failure)
             {
-                _reasons.Enqueue(exception?.Message);
+                _entries.Enqueue((logLevel, exception?.Message));
                 _logged.TrySetResult();
 
                 if (refuses)

@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging;
 namespace GenHTTP.Engine.Ioxide.Protocol.Drivers;
 
 /// <summary>
-/// What the TCP and QUIC drivers share once a handshake is over: the endpoint's say on the client, and the warning for one
+/// What the TCP and QUIC drivers share once a handshake is over: the endpoint's say on the client, and the log entry for one
 /// turned away.
 /// </summary>
 internal static class ClientAuthentication
@@ -45,14 +45,14 @@ internal static class ClientAuthentication
 
     // Logs a client whose handshake failed or whom the validator refused, as the Internal engine does. Not once the server
     // stops, which ends the handshakes still running.
-    internal static void LogFailure(IServer server, Exception e)
+    internal static void LogFailure(IServer server, Exception e, LogLevel level = LogLevel.Warning)
     {
         if (!server.Running || ConnectionExceptions.IsGracefulDisconnect(e))
         {
             return;
         }
 
-        server.Logging.CreateLogger(LoggerCategory).LogWarning(e, "Failed to authenticate client connection");
+        server.Logging.CreateLogger(LoggerCategory).Log(level, e, "Failed to authenticate client connection");
     }
 
     // Asks the endpoint's validator about the peer certificate the handshake ended up with.
