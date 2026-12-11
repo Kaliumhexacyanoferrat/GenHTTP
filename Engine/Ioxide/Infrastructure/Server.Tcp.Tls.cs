@@ -129,7 +129,8 @@ public sealed partial class Server
             _ => ["http/1.1"],
         };
 
-    // The TLS floor for one endpoint, widening rather than throwing where SslProtocols asks for something BoringSSL cannot express.
+    // The TLS floor for one endpoint, widening rather than throwing where SslProtocols asks for something BoringSSL cannot express,
+    // and raised to 1.3 under TxKernelTls, which ioxide pins to TLS 1.3 and refuses to start next to a floor of 1.2.
     private TlsProtocolVersion ResolveMinProtocolVersion(SecureEndPoint endPoint)
     {
         var protocols = endPoint.SecurityConfiguration.Protocols;
@@ -137,12 +138,25 @@ public sealed partial class Server
         var tls12 = protocols.HasFlag(SslProtocols.Tls12);
         var tls13 = protocols.HasFlag(SslProtocols.Tls13);
 
+        var tls13Only = tls13 && !tls12;
+        var kernelTx = _engineOptions.Tcp.TxKernelTls;
+
         if ((protocols & ~(SslProtocols.Tls12 | SslProtocols.Tls13)) != 0)
         {
             _logger.LogWarning(
                 "Port {Port} was bound asking for a TLS version below 1.2. This engine terminates TLS in BoringSSL, whose floor is 1.2, "
                 + "so those versions are not served and never were; the endpoint serves {Served}.",
-                endPoint.Port, tls13 && !tls12 ? "TLS 1.3" : "TLS 1.2 and above");
+                endPoint.Port, tls13Only || kernelTx ? "TLS 1.3" : "TLS 1.2 and above");
+        }
+
+        if (kernelTx && !tls13Only)
+        {
+            _logger.LogWarning(
+                "Port {Port} was bound allowing TLS 1.2, but TxKernelTls negotiates TLS 1.3 only, so the endpoint serves TLS 1.3 "
+                + "and refuses TLS 1.2 clients. Bind it with SslProtocols.Tls13 to say so, or turn TxKernelTls off to serve TLS 1.2.",
+                endPoint.Port);
+
+            return TlsProtocolVersion.Tls13;
         }
 
         if (tls12 && !tls13)

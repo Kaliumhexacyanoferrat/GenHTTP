@@ -46,9 +46,10 @@ public sealed record TcpTransportOptions
     /// </summary>
     /// <remarks>
     /// Needs the kernel's <c>tls</c> module: without it the server's start fails, rather than every
-    /// connection after its handshake. kTLS is TLS 1.3 only, so bind the secure ports with
-    /// <c>SslProtocols.Tls13</c>: a port that also allows TLS 1.2 fails the start. It is granted per
-    /// connection: a client that half-closes with its handshake is served by userspace TLS.
+    /// connection after its handshake. kTLS is TLS 1.3 only: a secure port that also allows TLS 1.2, as
+    /// <c>Bind</c> does by default, serves TLS 1.3 alone and refuses TLS 1.2 clients, with a warning at
+    /// startup; bind it with <c>SslProtocols.Tls13</c> to say so. It is granted per connection: a client
+    /// that half-closes with its handshake is served by userspace TLS.
     /// </remarks>
     public bool TxKernelTls { get; init; }
 

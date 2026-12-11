@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -14,6 +15,8 @@ using GenHTTP.Modules.IO;
 using GenHTTP.Modules.Layouting;
 
 using GenHTTP.Testing.Acceptance.Engine.Body;
+
+using Microsoft.Extensions.Logging;
 
 using Host = GenHTTP.Engine.Ioxide.Host;
 
@@ -122,6 +125,97 @@ public sealed class KernelTlsTests
         StringAssert.EndsWith(response, "\r\n\r\nok");
     }
 
+    [IoxideTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TestKernelTlsServesAPortBoundWithTheDefaults(bool kernelRx)
+    {
+        await using var server = await DefaultBindingServerAsync(kernelRx);
+
+        using var client = server.CreateClient();
+
+        foreach (var version in new[] { HttpVersion.Version11, HttpVersion.Version20 })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://localhost:{server.Port}/ok")
+            {
+                Version = version,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+
+            using var response = await client.SendAsync(request);
+
+            Assert.AreEqual(version, response.Version);
+            Assert.AreEqual("ok", await response.Content.ReadAsStringAsync());
+        }
+    }
+
+    [IoxideTestMethod]
+    public async Task TestATls12ClientIsRefusedOnAPortBoundWithTheDefaults()
+    {
+        await using var server = await DefaultBindingServerAsync(kernelRx: false);
+
+        Assert.AreEqual(SslProtocols.Tls13, await HandshakeAsync(server.Port, SslProtocols.None));
+
+        await Assert.ThrowsExactlyAsync<AuthenticationException>(() => HandshakeAsync(server.Port, SslProtocols.Tls12));
+    }
+
+    [IoxideTestMethod]
+    public async Task TestEachPortThatRefusesTls12IsNamedOnceAtStart()
+    {
+        RequireKernelTls();
+
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var defaults = (ushort)TestHost.NextPort();
+        var systemDefault = (ushort)TestHost.NextPort();
+        var tls12 = (ushort)TestHost.NextPort();
+        var tls11 = (ushort)TestHost.NextPort();
+        var tls13 = (ushort)TestHost.NextPort();
+
+        var logging = new WarningLoggerFactory();
+
+#pragma warning disable SYSLIB0039 // TLS 1.1 is the point of that binding
+        var host = Host.Create(options: KernelTlsOptions(kernelTx: true, kernelRx: false))
+                       .Handler(Layout.Create())
+                       .Logging(logging, logRequests: false)
+                       .Bind(IPAddress.Loopback, defaults, new FileCertificateProvider(certificate, key))
+                       .Bind(IPAddress.Loopback, systemDefault, new FileCertificateProvider(certificate, key), SslProtocols.None)
+                       .Bind(IPAddress.Loopback, tls12, new FileCertificateProvider(certificate, key), SslProtocols.Tls12)
+                       .Bind(IPAddress.Loopback, tls11, new FileCertificateProvider(certificate, key), SslProtocols.Tls11 | SslProtocols.Tls12)
+                       .Bind(IPAddress.Loopback, tls13, new FileCertificateProvider(certificate, key), SslProtocols.Tls13);
+#pragma warning restore SYSLIB0039
+
+        try
+        {
+            await host.StartAsync();
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        // Every binding but the TLS 1.3 one would serve TLS 1.2 without kTLS, and is named once for it.
+        foreach (var port in new[] { defaults, systemDefault, tls12 })
+        {
+            var warnings = logging.About(port);
+
+            Assert.HasCount(1, warnings, $"Port {port}");
+
+            StringAssert.Contains(warnings[0], "refuses TLS 1.2 clients");
+            StringAssert.Contains(warnings[0], nameof(TcpTransportOptions.TxKernelTls));
+        }
+
+        // The TLS 1.1 binding is also warned about versions below 1.2, in words that hold under kTLS.
+        var belowTls12 = logging.About(tls11);
+
+        Assert.HasCount(2, belowTls12);
+
+        StringAssert.Contains(belowTls12[0], "the endpoint serves TLS 1.3.");
+        StringAssert.Contains(belowTls12[1], "refuses TLS 1.2 clients");
+
+        Assert.IsEmpty(logging.About(tls13));
+    }
+
     #region Infrastructure
 
     private static async Task<RunningServer> ServerAsync(IHandlerBuilder handler, bool kernelTx, bool kernelRx)
@@ -150,6 +244,81 @@ public sealed class KernelTlsTests
         await host.StartAsync();
 
         return new RunningServer(host, port);
+    }
+
+    // A port bound as an application binds one: Bind's default protocols are TLS 1.2 and 1.3, and HTTP/1.1 and HTTP/2.
+    private static async Task<RunningServer> DefaultBindingServerAsync(bool kernelRx)
+    {
+        RequireKernelTls();
+
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var host = Host.Create(options: KernelTlsOptions(kernelTx: true, kernelRx))
+                       .Handler(Layout.Create().Add("ok", Content.From(Resource.FromString("ok"))))
+                       .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key));
+
+        await host.StartAsync();
+
+        return new RunningServer(host, port);
+    }
+
+    private static void RequireKernelTls()
+    {
+        if (!IoxideKernelTls.Available())
+        {
+            Assert.Inconclusive("The kernel's tls module is not loaded (modprobe tls).");
+        }
+    }
+
+    private static EngineOptions KernelTlsOptions(bool kernelTx, bool kernelRx) => new()
+    {
+        Reactor = new ReactorOptions { ReactorCount = 2 },
+        Tcp = new TcpTransportOptions { TxKernelTls = kernelTx, RxKernelTls = kernelRx },
+    };
+
+    // The version a client allowed only these settles on with the server; None leaves the choice to the system.
+    private static async Task<SslProtocols> HandshakeAsync(ushort port, SslProtocols versions)
+    {
+        using var client = new TcpClient();
+
+        await client.ConnectAsync(IPAddress.Loopback, port);
+
+        await using var tls = new SslStream(client.GetStream(), false, (_, _, _, _) => true);
+
+        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost", EnabledSslProtocols = versions });
+
+        return tls.SslProtocol;
+    }
+
+    // The warnings the server logs, by the port they open with.
+    private sealed class WarningLoggerFactory : ILoggerFactory
+    {
+        private readonly ConcurrentQueue<string> _warnings = new();
+
+        public List<string> About(ushort port) => _warnings.Where(w => w.StartsWith($"Port {port} ", StringComparison.Ordinal)).ToList();
+
+        public ILogger CreateLogger(string categoryName) => new Logger(_warnings);
+
+        public void AddProvider(ILoggerProvider provider) { }
+
+        public void Dispose() { }
+
+        private sealed class Logger(ConcurrentQueue<string> warnings) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                if (logLevel == LogLevel.Warning)
+                {
+                    warnings.Enqueue(formatter(state, exception));
+                }
+            }
+        }
     }
 
     private sealed class RunningServer(IServerHost host, ushort port) : IAsyncDisposable
