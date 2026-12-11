@@ -30,87 +30,43 @@ public sealed class ClientCertificateTests
 {
 
     [IoxideTestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task TestTheClientCertificateReachesTheRequest(bool http2)
+    [DataRow("1.1")]
+    [DataRow("2.0")]
+    [DataRow("3.0")]
+    public async Task TestTheClientCertificateReachesTheRequest(string version)
     {
-        using var clientKey = RSA.Create(2048);
+        var httpVersion = Version.Parse(version);
 
-        var request = new CertificateRequest("CN=genhttp-client", clientKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        if (httpVersion == HttpVersion.Version30)
+        {
+            RequireQuic();
+        }
 
-        using var clientCertificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-
-        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
-
-        var port = (ushort)TestHost.NextPort();
+        using var clientCertificate = CreateClientCertificate();
 
         var app = Inline.Create().Get((IRequest r) => r.Client.Certificate?.Subject ?? "none");
 
         // the client's own certificate is the anchor it is checked against
-        var server = Host.Create()
-                         .Handler(app)
-                         .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key),
-                               certificateValidator: new AnchoredValidator(clientCertificate.ExportCertificatePem()));
+        await using var server = await ServerAsync(app, new AnchoredValidator(clientCertificate.ExportCertificatePem()), httpVersion);
 
-        await server.StartAsync();
+        using var client = CreateClient(httpVersion, clientCertificate);
 
-        try
-        {
-            using var handler = new SocketsHttpHandler
-            {
-                SslOptions = new SslClientAuthenticationOptions
-                {
-                    RemoteCertificateValidationCallback = (_, _, _, _) => true,
-                    ClientCertificates = [clientCertificate],
-                },
-            };
-
-            using var client = new HttpClient(handler)
-            {
-                DefaultRequestVersion = http2 ? HttpVersion.Version20 : HttpVersion.Version11,
-                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-            };
-
-            Assert.AreEqual("CN=genhttp-client", await client.GetStringAsync($"https://localhost:{port}/"));
-        }
-        finally
-        {
-            await server.StopAsync();
-        }
+        Assert.AreEqual("CN=genhttp-client", await client.GetStringAsync(server.Url));
     }
 
     [IoxideTestMethod]
     public async Task TestTheCertificateOfARefusedClientIsDisposed()
     {
-        using var clientKey = RSA.Create(2048);
-
-        var request = new CertificateRequest("CN=genhttp-client", clientKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-
-        using var clientCertificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-
-        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
-
-        var port = (ushort)TestHost.NextPort();
+        using var clientCertificate = CreateClientCertificate();
 
         var validator = new RefusingValidator(clientCertificate.ExportCertificatePem());
 
-        var server = Host.Create()
-                         .Handler(Inline.Create().Get(() => "admitted"))
-                         .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key), certificateValidator: validator);
+        await using var server = await ServerAsync(Inline.Create().Get(() => "admitted"), validator, HttpVersion.Version11);
 
-        await server.StartAsync();
+        await AssertRefusedAsync(server.Port, clientCertificate);
 
-        try
-        {
-            await AssertRefusedAsync(port, clientCertificate);
-
-            Assert.IsNotNull(validator.Given, "The validator was not asked");
-            Assert.AreEqual(IntPtr.Zero, validator.Given.Handle, "The refused client's certificate was not disposed");
-        }
-        finally
-        {
-            await server.StopAsync();
-        }
+        Assert.IsNotNull(validator.Given, "The validator was not asked");
+        Assert.AreEqual(IntPtr.Zero, validator.Given.Handle, "The refused client's certificate was not disposed");
     }
 
     [IoxideTestMethod]
@@ -166,22 +122,6 @@ public sealed class ClientCertificateTests
 
             Console.SetError(stderr);
         }
-    }
-
-    [IoxideTestMethod]
-    public async Task TestTheClientCertificateReachesTheRequestOverHttp3()
-    {
-        RequireQuic();
-
-        using var clientCertificate = CreateClientCertificate();
-
-        var app = Inline.Create().Get((IRequest r) => r.Client.Certificate?.Subject ?? "none");
-
-        await using var server = await ServerAsync(app, new AnchoredValidator(clientCertificate.ExportCertificatePem()), HttpVersion.Version30);
-
-        using var client = CreateClient(HttpVersion.Version30, clientCertificate);
-
-        Assert.AreEqual("CN=genhttp-client", await client.GetStringAsync(server.Url));
     }
 
     [IoxideTestMethod]
