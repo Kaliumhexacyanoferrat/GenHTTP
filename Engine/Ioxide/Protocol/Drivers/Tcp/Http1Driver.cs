@@ -149,7 +149,7 @@ internal static class Http1Driver
                            .Content(new StringContent(message))
                            .Build();
 
-            await Http1Responder.WriteAsync(writer, null, response, keepAlive: false, headRequest: false);
+            await Http1Responder.WriteAsync(writer, null, response, keepAlive: false, headRequest: false, http10: false);
 
             await writer.FlushAsync();
         }
@@ -179,6 +179,8 @@ internal static class Http1Driver
 
         var headRequest = header.Method == RequestMethod.Head;
 
+        var http10 = header.Protocol == HttpProtocol.Http10;
+
         var connectionHeader = header.Headers.GetEntry(KnownHeaders.Connection);
 
         var keepAliveRequested = true;
@@ -187,7 +189,7 @@ internal static class Http1Driver
         {
             keepAliveRequested = connectionHeader == KeepAliveValue;
         }
-        else if (header.Protocol == HttpProtocol.Http10)
+        else if (http10)
         {
             keepAliveRequested = false;
         }
@@ -200,9 +202,14 @@ internal static class Http1Driver
 
         var closeRequested = response.Mode is Connection.Close or Connection.Upgrade;
 
-        await Http1Responder.WriteAsync(writer, request, response, keepAliveRequested && !closeRequested, headRequest, fileConnection, filePiece);
+        // HTTP/1.0 has no chunked coding, so a body of unknown length can only end with the connection.
+        var closeDelimited = http10 && !headRequest && response.Content != null && response.Content.Length == null;
 
-        return keepAliveRequested && !closeRequested;
+        var keepAlive = keepAliveRequested && !closeRequested && !closeDelimited;
+
+        await Http1Responder.WriteAsync(writer, request, response, keepAlive, headRequest, http10, fileConnection, filePiece);
+
+        return keepAlive;
     }
 
     // Takes a request off this reactor's pool, or makes one.

@@ -1,4 +1,11 @@
-﻿using GenHTTP.Api.Infrastructure;
+﻿using System.Buffers;
+using System.Net.Sockets;
+using System.Text;
+
+using GenHTTP.Api.Infrastructure;
+using GenHTTP.Api.Protocol;
+using GenHTTP.Modules.Functional;
+using GenHTTP.Modules.IO;
 using GenHTTP.Modules.Layouting;
 
 namespace GenHTTP.Testing.Acceptance.Engine;
@@ -87,6 +94,120 @@ public class WireTests : WireTest
         });
 
         AssertX.DoesNotContain("Keep-Alive", result);
+    }
+
+    /// <summary>
+    /// An HTTP/1.0 client takes its connection to close after the response, unless it asked to keep
+    /// it and the response says it was kept. Two requests are pipelined, the first asking to keep the
+    /// connection and the second not: the first answer has to announce it, the second must not.
+    /// </summary>
+    [TestMethod]
+    [MultiEngineTest]
+    public async Task TestKeepAliveForHttp10(ServerEngine engine)
+    {
+        if (engine == ServerEngine.Internal)
+        {
+            Assert.Inconclusive("Internal answers an HTTP/1.0 request as it would an HTTP/1.1 one (#991).");
+        }
+
+        await using var host = await TestHost.RunAsync(Content.From(Resource.FromString("Hello World!")), engine: engine);
+
+        var result = await SendAsync(host, w =>
+        {
+            w.Write($"GET / HTTP/1.0{NL}");
+            w.Write($"Host: 127.0.0.1{NL}");
+            w.Write($"Connection: Keep-Alive{NL}");
+            w.Write($"{NL}");
+
+            w.Write($"GET / HTTP/1.0{NL}");
+            w.Write($"Host: 127.0.0.1{NL}");
+            w.Write($"{NL}");
+        });
+
+        var responses = result.Split("HTTP/1.1 ")[1..];
+
+        Assert.AreEqual(2, responses.Length, result);
+
+        Assert.IsTrue(responses[0].Contains("Connection: Keep-Alive", StringComparison.OrdinalIgnoreCase), result);
+        Assert.IsFalse(responses[1].Contains("Keep-Alive", StringComparison.OrdinalIgnoreCase), result);
+    }
+
+    /// <summary>
+    /// HTTP/1.0 has no chunked coding, so a body whose length is not known up front goes out as it is,
+    /// and only the end of the connection can end it, also when the client asked to keep the connection.
+    /// </summary>
+    [TestMethod]
+    [MultiEngineTest]
+    public async Task TestNoChunkedBodyForHttp10(ServerEngine engine)
+    {
+        if (engine == ServerEngine.Internal)
+        {
+            Assert.Inconclusive("Internal answers an HTTP/1.0 request as it would an HTTP/1.1 one (#991).");
+        }
+
+        var handler = Inline.Create().Get((IRequest request) => request.Respond().Content(new UnknownLengthContent()).Build());
+
+        await using var host = await TestHost.RunAsync(handler, defaults: false, engine: engine);
+
+        using var client = new TcpClient("127.0.0.1", host.Port);
+
+        var stream = client.GetStream();
+
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"GET / HTTP/1.0{NL}Host: 127.0.0.1{NL}Connection: Keep-Alive{NL}{NL}"));
+
+        var result = await ReceiveUntilClosedAsync(stream);
+
+        Assert.IsNotNull(result, "The connection stayed open, so the client cannot tell where the body ends.");
+
+        var headEnd = result.IndexOf($"{NL}{NL}", StringComparison.Ordinal);
+
+        var head = result[..headEnd];
+
+        Assert.IsFalse(head.Contains("Transfer-Encoding", StringComparison.OrdinalIgnoreCase), head);
+        Assert.IsFalse(head.Contains("Keep-Alive", StringComparison.OrdinalIgnoreCase), head);
+
+        Assert.AreEqual("Hello World", result[(headEnd + 4)..]);
+    }
+
+    #endregion
+
+    #region Helpers
+
+    // Everything the server sends until it closes the connection, or null if it keeps it open.
+    private static async Task<string?> ReceiveUntilClosedAsync(NetworkStream stream)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        using var reader = new StreamReader(stream, leaveOpen: true);
+
+        try
+        {
+            return await reader.ReadToEndAsync(timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    // A body whose length is only known once it has been written.
+    private sealed class UnknownLengthContent : IResponseContent
+    {
+
+        public ulong? Length => null;
+
+        public ContentType? Type => null;
+
+        public ReadOnlyMemory<byte>? Encoding => null;
+
+        public ValueTask<ulong?> CalculateChecksumAsync() => new((ulong?)null);
+
+        public ValueTask WriteAsync(IResponseSink sink)
+        {
+            sink.Writer.Write("Hello World"u8);
+            return ValueTask.CompletedTask;
+        }
+
     }
 
     #endregion

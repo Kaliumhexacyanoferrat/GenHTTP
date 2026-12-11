@@ -61,6 +61,10 @@ public static class ResponseSerializer
     /// instead of issuing a separate write for every fragment.
     /// </remarks>
     /// <param name="request">The request the response is written for, if any</param>
+    /// <param name="isHttp10">
+    /// Whether the request was HTTP/1.0, which knows no chunked coding: a body of unknown length is then
+    /// announced without one, and the caller has to end it by closing the connection
+    /// </param>
     public static void WriteHead(PipeWriter writer, Request? request, IResponse response, bool keepAlive, ReadOnlyMemory<byte> serverHeader, ReadOnlyMemory<byte> dateHeader, bool isHttp10)
     {
         request?.ResponseStarting();
@@ -112,7 +116,7 @@ public static class ResponseSerializer
             {
                 size += ContentLengthPrefix.Length + CountDigits(length.Value) + Newline.Length;
             }
-            else if (!isUpgrade)
+            else if (!isUpgrade && !isHttp10)
             {
                 size += ChunkedHeader.Length;
             }
@@ -158,7 +162,7 @@ public static class ResponseSerializer
 
                 Append(span, ref offset, Newline);
             }
-            else if (!isUpgrade)
+            else if (!isUpgrade && !isHttp10)
             {
                 Append(span, ref offset, ChunkedHeader);
             }
