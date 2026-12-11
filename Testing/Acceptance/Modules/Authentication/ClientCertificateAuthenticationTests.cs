@@ -6,6 +6,8 @@ using GenHTTP.Api.Content.Authentication;
 using GenHTTP.Api.Infrastructure;
 using GenHTTP.Api.Protocol;
 
+using GenHTTP.Engine.Ioxide;
+
 using GenHTTP.Modules.Authentication;
 using GenHTTP.Modules.Authentication.ClientCertificate;
 using GenHTTP.Modules.Functional;
@@ -18,7 +20,7 @@ public class ClientCertificateAuthenticationTests
 
     #region Supporting data structures
 
-    public class ConfigurableValidator : ICertificateValidator
+    public class ConfigurableValidator : IMutualTlsValidator
     {
 
         public Func<X509Certificate?, X509Chain?, SslPolicyErrors, bool>? Validator { get; set; }
@@ -26,6 +28,8 @@ public class ClientCertificateAuthenticationTests
         public bool RequireCertificate { get; set; }
 
         public X509RevocationMode RevocationCheck { get; set; }
+
+        public string? ClientCaPem { get; set; }
 
         public bool Validate(X509Certificate? certificate, X509Chain? chain, SslPolicyErrors policyErrors) => Validator?.Invoke(certificate, chain, policyErrors) ?? false;
 
@@ -117,20 +121,12 @@ public class ClientCertificateAuthenticationTests
 
     #region Helpers
 
-    private static async ValueTask<HttpResponseMessage> TestAsync(ClientCertificateAuthenticationBuilder auth, ICertificateValidator validator, bool sendCertificate, ServerEngine engine)
+    private static async ValueTask<HttpResponseMessage> TestAsync(ClientCertificateAuthenticationBuilder auth, ConfigurableValidator validator, bool sendCertificate, ServerEngine engine)
     {
-        if (engine == ServerEngine.Ioxide && validator.RequireCertificate)
-        {
-            // ioxide validates the client chain in BoringSSL, which wants the trust anchors before the
-            // handshake begins - so requiring a certificate there means naming what it is validated
-            // against. ConfigurableValidator is a plain ICertificateValidator and names none, which
-            // the engine refuses when the server starts rather than admitting a client it never
-            // checked. An IMutualTlsValidator carrying ClientCaPath or ClientCaPem is what this
-            // engine takes, and the optional case below needs no anchors and does run.
-            Assert.Inconclusive("Ioxide: RequireCertificate needs an IMutualTlsValidator naming trust anchors, which ConfigurableValidator does not.");
-        }
-
         var certificate = await Utilities.Security.GetCertificateAsync();
+
+        // the client presents this certificate too, and the ioxide engine checks its chain against the anchors named here
+        validator.ClientCaPem = certificate.ExportCertificatePem();
 
         var provider = CertificateProvider.From(certificate);
 
