@@ -152,7 +152,7 @@ public sealed partial class Server
         if (kernelTx && !tls13Only)
         {
             _logger.LogWarning(
-                "Port {Port} was bound allowing TLS 1.2, but TxKernelTls negotiates TLS 1.3 only, so the endpoint serves TLS 1.3 "
+                "Port {Port} would serve TLS 1.2 without TxKernelTls, which negotiates TLS 1.3 only, so the endpoint serves TLS 1.3 "
                 + "and refuses TLS 1.2 clients. Bind it with SslProtocols.Tls13 to say so, or turn TxKernelTls off to serve TLS 1.2.",
                 endPoint.Port);
 

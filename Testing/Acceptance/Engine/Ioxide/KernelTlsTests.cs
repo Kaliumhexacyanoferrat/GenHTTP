@@ -170,18 +170,20 @@ public sealed class KernelTlsTests
         var systemDefault = (ushort)TestHost.NextPort();
         var tls12 = (ushort)TestHost.NextPort();
         var tls11 = (ushort)TestHost.NextPort();
+        var tls11And12 = (ushort)TestHost.NextPort();
         var tls13 = (ushort)TestHost.NextPort();
 
         var logging = new WarningLoggerFactory();
 
-#pragma warning disable SYSLIB0039 // TLS 1.1 is the point of that binding
+#pragma warning disable SYSLIB0039 // TLS 1.1 is the point of those bindings
         var host = Host.Create(options: KernelTlsOptions(kernelTx: true, kernelRx: false))
                        .Handler(Layout.Create())
                        .Logging(logging, logRequests: false)
                        .Bind(IPAddress.Loopback, defaults, new FileCertificateProvider(certificate, key))
                        .Bind(IPAddress.Loopback, systemDefault, new FileCertificateProvider(certificate, key), SslProtocols.None)
                        .Bind(IPAddress.Loopback, tls12, new FileCertificateProvider(certificate, key), SslProtocols.Tls12)
-                       .Bind(IPAddress.Loopback, tls11, new FileCertificateProvider(certificate, key), SslProtocols.Tls11 | SslProtocols.Tls12)
+                       .Bind(IPAddress.Loopback, tls11, new FileCertificateProvider(certificate, key), SslProtocols.Tls11)
+                       .Bind(IPAddress.Loopback, tls11And12, new FileCertificateProvider(certificate, key), SslProtocols.Tls11 | SslProtocols.Tls12)
                        .Bind(IPAddress.Loopback, tls13, new FileCertificateProvider(certificate, key), SslProtocols.Tls13);
 #pragma warning restore SYSLIB0039
 
@@ -205,13 +207,18 @@ public sealed class KernelTlsTests
             StringAssert.Contains(warnings[0], nameof(TcpTransportOptions.TxKernelTls));
         }
 
-        // The TLS 1.1 binding is also warned about versions below 1.2, in words that hold under kTLS.
-        var belowTls12 = logging.About(tls11);
+        // The TLS 1.1 bindings are also warned about versions below 1.2, and both warnings hold under kTLS, even for the
+        // binding that never allowed TLS 1.2.
+        foreach (var port in new[] { tls11, tls11And12 })
+        {
+            var warnings = logging.About(port);
 
-        Assert.HasCount(2, belowTls12);
+            Assert.HasCount(2, warnings, $"Port {port}");
 
-        StringAssert.Contains(belowTls12[0], "the endpoint serves TLS 1.3.");
-        StringAssert.Contains(belowTls12[1], "refuses TLS 1.2 clients");
+            StringAssert.Contains(warnings[0], "the endpoint serves TLS 1.3.");
+            StringAssert.Contains(warnings[1], "would serve TLS 1.2 without TxKernelTls");
+            StringAssert.Contains(warnings[1], "refuses TLS 1.2 clients");
+        }
 
         Assert.IsEmpty(logging.About(tls13));
     }
