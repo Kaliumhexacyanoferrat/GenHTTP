@@ -151,12 +151,19 @@ public sealed class Http3Tests
 
             IoxideCertificates.Create("alpha.localhost", dir);
 
+            // A name added too, which only a reload that asks the provider again can know of.
+            var (beta, betaKey) = IoxideCertificates.Create("beta.localhost", dir);
+
+            certificates.Add("beta.localhost", beta, betaKey);
+
             (server.Instance as IoxideServer)!.ReloadCertificates();
 
             var after = await CertificateAsync(port, "alpha.localhost");
 
             Assert.AreEqual("CN=alpha.localhost", after.Subject, "the name lost its own certificate");
             Assert.AreNotEqual(before.Serial, after.Serial, "the name is still served the certificate it started with");
+
+            Assert.AreEqual("CN=beta.localhost", (await CertificateAsync(port, "beta.localhost")).Subject, "the name added after startup is not served");
         }
         finally
         {

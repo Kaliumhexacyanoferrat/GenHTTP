@@ -181,10 +181,17 @@ public sealed class CertificateTests
             // One name renewed, in the files the provider already names for it.
             IoxideCertificates.Create("alpha.localhost", dir);
 
+            // And one added, which only a reload that asks the provider again can know of.
+            var (beta, betaKey) = IoxideCertificates.Create("beta.localhost", dir);
+
+            certificates.Add("beta.localhost", beta, betaKey);
+
             (server.Instance as IoxideServer)!.ReloadCertificates();
 
             Assert.AreEqual("CN=alpha.localhost", await IoxideCertificates.SubjectAsync(port, "alpha.localhost"), "the name lost its own certificate");
             Assert.AreNotEqual(before, await IoxideCertificates.SerialAsync(port, "alpha.localhost"), "the name is still served the certificate it started with");
+
+            Assert.AreEqual("CN=beta.localhost", await IoxideCertificates.SubjectAsync(port, "beta.localhost"), "the name added after startup is not served");
         }
         finally
         {
@@ -198,7 +205,10 @@ public sealed class CertificateTests
         using var first = InMemory("localhost");
         using var second = InMemory("localhost");
 
-        var provider = new RotatingProvider { Certificate = first };
+        using var alphaFirst = InMemory("alpha.localhost");
+        using var alphaSecond = InMemory("alpha.localhost");
+
+        var provider = new RotatingProvider { Certificate = first, Alpha = alphaFirst };
 
         var port = (ushort)TestHost.NextPort();
 
@@ -209,6 +219,7 @@ public sealed class CertificateTests
         try
         {
             Assert.AreEqual(first.SerialNumber, await IoxideCertificates.SerialAsync(port));
+            Assert.AreEqual(alphaFirst.SerialNumber, await IoxideCertificates.SerialAsync(port, "alpha.localhost"), "the name was not served its own certificate");
 
             // The provider answers with another certificate from now on, which a reload has to ask it for again.
             provider.Certificate = second;
@@ -216,6 +227,14 @@ public sealed class CertificateTests
             (server.Instance as IoxideServer)!.ReloadCertificates();
 
             Assert.AreEqual(second.SerialNumber, await IoxideCertificates.SerialAsync(port), "the port still serves the certificate it started with");
+
+            // Then one name alone, which a reload asks for again too, rather than reuse what startup was told.
+            provider.Alpha = alphaSecond;
+
+            (server.Instance as IoxideServer)!.ReloadCertificates();
+
+            Assert.AreEqual(alphaSecond.SerialNumber, await IoxideCertificates.SerialAsync(port, "alpha.localhost"), "the name is still served the certificate it started with");
+            Assert.AreEqual(second.SerialNumber, await IoxideCertificates.SerialAsync(port), "renewing one name changed the default");
         }
         finally
         {
@@ -261,12 +280,17 @@ public sealed class CertificateTests
         public System.Security.Cryptography.X509Certificates.X509Certificate2? Provide(string? host) => null;
     }
 
-    /// <summary>Answers with whichever certificate it was given last, as a provider that renews in memory does.</summary>
-    private sealed class RotatingProvider : ICertificateProvider
+    /// <summary>Answers with whichever certificates it was given last, by name, as a provider that renews in memory does.</summary>
+    private sealed class RotatingProvider : IHostCertificateProvider
     {
         public X509Certificate2? Certificate { get; set; }
 
-        public X509Certificate2? Provide(string? host) => Certificate;
+        public X509Certificate2? Alpha { get; set; }
+
+        public IEnumerable<string> Hosts => ["alpha.localhost"];
+
+        public X509Certificate2? Provide(string? host)
+            => string.Equals(host, "alpha.localhost", StringComparison.OrdinalIgnoreCase) ? Alpha : Certificate;
     }
 
 }
