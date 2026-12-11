@@ -193,16 +193,6 @@ public sealed partial class Server
                     + "Use short-lived certificates, or check the peer in ICertificateValidator.Validate against your own source of truth.",
                     endPoint.Port, validator.RevocationCheck);
             }
-
-            if (endPoint.Protocols.HasFlag(HttpProtocols.Http3))
-            {
-                _logger.LogWarning(
-                    "Port {Port} serves HTTP/3 with a certificate validator. Validate runs on the TCP transports, but NOT over QUIC: "
-                    + "an HTTP/3 client is admitted on the chain check and RequireCertificate alone, and its requests carry no "
-                    + "client certificate. Keep the two transports on "
-                    + "separate ports if that difference matters.",
-                    endPoint.Port);
-            }
         }
     }
 

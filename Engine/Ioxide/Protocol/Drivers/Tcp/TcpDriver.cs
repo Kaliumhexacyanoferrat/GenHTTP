@@ -1,10 +1,8 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using System.Net;
-using System.Net.Security;
 using System.Security.Authentication;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography.X509Certificates;
 
 using GenHTTP.Api.Infrastructure;
 using GenHTTP.Api.Ioxide;
@@ -36,7 +34,7 @@ internal static partial class TcpDriver
 
         string? negotiated = null;
 
-        X509Certificate2? peer = null;
+        PeerCertificate? peer = null;
 
         try
         {
@@ -59,6 +57,9 @@ internal static partial class TcpDriver
             // A handshake that failed, a refusal or a stop; a validator that throws goes on to ioxide, which reports it.
             return;
         }
+
+        // The connection's hold on the certificate, which each request of it takes as well: the last to let go disposes it.
+        using var certificate = peer;
 
         var remoteAddress = GetPeerAddress(conn.ClientFd);
 
@@ -87,7 +88,7 @@ internal static partial class TcpDriver
         {
             try
             {
-                await Http2Driver.RunAsync(server, endPoint, pipe, http2Options, remoteAddress, endPoint.Secure, conn.RingHost, peer);
+                await Http2Driver.RunAsync(server, endPoint, pipe, http2Options, remoteAddress, endPoint.Secure, conn.RingHost, certificate);
             }
             finally
             {
@@ -103,31 +104,21 @@ internal static partial class TcpDriver
             return;
         }
 
-        await Http1Driver.RunAsync(server, endPoint, pipe, conn, remoteAddress, filePiece, peer);
+        await Http1Driver.RunAsync(server, endPoint, pipe, conn, remoteAddress, filePiece, certificate?.Certificate);
     }
 
     // Runs the handshake, lets the application have its say on the peer, and reports what ALPN settled on and the peer's
     // certificate, which every request of the connection is given.
-    private static async ValueTask<(IDuplexPipe Pipe, string? Protocol, X509Certificate2? Peer)> AcceptTlsAsync(IoConnection conn,
+    private static async ValueTask<(IDuplexPipe Pipe, string? Protocol, PeerCertificate? Peer)> AcceptTlsAsync(IoConnection conn,
         TlsService service, SecureEndPoint? endPoint)
     {
         var session = await service.AcceptAsync(conn);
 
-        X509Certificate2? peer = null;
+        PeerCertificate? peer = null;
 
         try
         {
-            var der = session.PeerCertificateDer;
-
-            if (der != null && der.Length > 0)
-            {
-                peer = X509CertificateLoader.LoadCertificate(der);
-            }
-
-            if (endPoint?.SecurityConfiguration.CertificateValidator is { } validator && !Accepts(validator, peer))
-            {
-                throw new AuthenticationException("The certificate validator rejected the peer.");
-            }
+            peer = ClientAuthentication.Admit(endPoint, session.PeerCertificateDer);
 
             return (new TlsConnectionDualPipe(conn, session), session.NegotiatedAlpn, peer);
         }
@@ -138,22 +129,6 @@ internal static partial class TcpDriver
             session.Dispose();
             throw;
         }
-    }
-
-    // Asks the endpoint's validator about the peer certificate BoringSSL ended up with.
-    private static bool Accepts(ICertificateValidator validator, X509Certificate2? certificate)
-    {
-        if (certificate is null)
-        {
-            return validator.Validate(null, null, SslPolicyErrors.RemoteCertificateNotAvailable);
-        }
-
-        using var chain = new X509Chain();
-        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-        chain.ChainPolicy.DisableCertificateDownloads = true;
-        chain.Build(certificate);
-
-        return validator.Validate(certificate, chain, SslPolicyErrors.None);
     }
 
     // Peeks for the HTTP/2 preface without consuming it, so a prior-knowledge client is recognised. Decides as the bytes

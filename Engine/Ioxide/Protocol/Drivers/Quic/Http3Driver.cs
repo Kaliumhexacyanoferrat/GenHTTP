@@ -1,12 +1,15 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Security.Authentication;
 
 using GenHTTP.Api.Infrastructure;
 using GenHTTP.Api.Protocol;
 
 using ioxide;
 using ioxide.nghttp3;
+using ioxide.ngtcp2;
 
+using GenHTTP.Engine.Ioxide.Infrastructure.Endpoints;
 using GenHTTP.Engine.Ioxide.Protocol.Requests;
 using GenHTTP.Engine.Ioxide.Protocol.Responses;
 
@@ -17,16 +20,63 @@ internal static class Http3Driver
 {
     private static readonly ReadOnlyMemory<byte> Head = "HEAD"u8.ToArray();
 
+    // RFC 9114 H3_REQUEST_REJECTED: a client the validator refused, nothing it asked for having been processed.
+    private const ulong H3RequestRejected = 0x10b;
+
+    // RFC 9114 H3_INTERNAL_ERROR: a validator that threw, the failure being ours.
+    private const ulong H3InternalError = 0x102;
+
     // Runs one QUIC connection as HTTP/3, dispatching each stream as soon as its headers are in. Taking
     // the body reader is what makes ioxide stream the request body instead of assembling it first.
-    internal static Task RunAsync(IServer server, IEndPoint endPoint, QuicConnection connection, Nghttp3Options options)
-        => new Nghttp3Connection(connection, options)
-            .RunAsync((request, body, writer) => DispatchAsync(server, endPoint, request, body, writer));
+    internal static async Task RunAsync(IServer server, IEndPoint endPoint, QuicConnection connection, Nghttp3Options options)
+    {
+        // The first wake brings the client's first streams, which only a completed handshake lets through (nothing here
+        // takes 0-RTT), or the connection's end. Nothing is taken off it, so the HTTP/3 stack reads the same again.
+        var first = await connection.ReadAsync();
+        connection.ResetRead();
+
+        if (first.IsClosed || !TryAdmit(endPoint, connection, out var admitted))
+        {
+            return;
+        }
+
+        // The connection's hold on the certificate, which each request of it takes as well: the last to let go disposes it.
+        using var certificate = admitted;
+
+        await new Nghttp3Connection(connection, options)
+            .RunAsync((request, body, writer) => DispatchAsync(server, endPoint, request, body, writer, certificate));
+    }
+
+    // Lets the endpoint's validator have its say on the certificate the handshake verified, as on TCP, and ends the
+    // connection if it refuses. A validator that throws goes on to ioxide, which reports it, as on TCP.
+    private static bool TryAdmit(IEndPoint endPoint, QuicConnection connection, out PeerCertificate? certificate)
+    {
+        try
+        {
+            certificate = ClientAuthentication.Admit(endPoint as SecureEndPoint, (connection as QuicEngineConnection)?.PeerCertificateDer);
+            return true;
+        }
+        catch (AuthenticationException)
+        {
+            connection.Close(H3RequestRejected);
+
+            certificate = null;
+            return false;
+        }
+        catch
+        {
+            connection.Close(H3InternalError);
+            throw;
+        }
+    }
 
     // Maps one stream's request, and runs it through the dispatch HTTP/2 and HTTP/3 share.
     private static async ValueTask DispatchAsync(IServer server, IEndPoint endPoint, Nghttp3Request request,
-        Nghttp3BodyReader body, Nghttp3ResponseWriter writer)
+        Nghttp3BodyReader body, Nghttp3ResponseWriter writer, PeerCertificate? clientCertificate)
     {
+        // The handler may still run once the connection has ended.
+        using var hold = clientCertificate?.Hold();
+
         StreamedRequest? mapped = null;
 
         try
@@ -42,9 +92,9 @@ internal static class Http3Driver
             }
 
             // No remote address: ioxide's QuicConnection exposes none, and a QUIC peer may migrate
-            // mid-connection anyway. No client certificate until the validator runs over QUIC.
+            // mid-connection anyway.
             mapped.Apply(server, endPoint, request.Method, request.Path, request.Authority,
-                request.HasBody, body.ReadAsync, remoteAddress: null, HttpProtocol.Http3, secure: true, clientCertificate: null);
+                request.HasBody, body.ReadAsync, remoteAddress: null, HttpProtocol.Http3, secure: true, clientCertificate?.Certificate);
 
             await StreamedDriver.DispatchAsync(server, mapped, new Writer(writer), headRequest, "HTTP/3", Reactor.Current);
         }

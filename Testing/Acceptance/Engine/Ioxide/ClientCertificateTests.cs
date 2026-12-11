@@ -1,9 +1,11 @@
 using System.Net;
+using System.Net.Quic;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
+using GenHTTP.Api.Content;
 using GenHTTP.Api.Infrastructure;
 using GenHTTP.Api.Protocol;
 
@@ -16,7 +18,8 @@ using Host = GenHTTP.Engine.Ioxide.Host;
 namespace GenHTTP.Testing.Acceptance.Engine.Ioxide;
 
 /// <summary>
-/// The certificate a client authenticated with, as the request sees it once the validator has let the client in.
+/// The certificate a client authenticated with, as the request sees it once the validator has let the client in, over TCP
+/// and QUIC alike, and for as long as a request that was given it still runs.
 /// </summary>
 [TestClass]
 public sealed class ClientCertificateTests
@@ -159,6 +162,174 @@ public sealed class ClientCertificateTests
         }
     }
 
+    [IoxideTestMethod]
+    public async Task TestTheClientCertificateReachesTheRequestOverHttp3()
+    {
+        RequireQuic();
+
+        using var clientCertificate = CreateClientCertificate();
+
+        var app = Inline.Create().Get((IRequest r) => r.Client.Certificate?.Subject ?? "none");
+
+        await using var server = await ServerAsync(app, new AnchoredValidator(clientCertificate.ExportCertificatePem()), HttpVersion.Version30);
+
+        using var client = CreateClient(HttpVersion.Version30, clientCertificate);
+
+        Assert.AreEqual("CN=genhttp-client", await client.GetStringAsync(server.Url));
+    }
+
+    [IoxideTestMethod]
+    public async Task TestAClientTheValidatorRefusesOverHttp3IsClosedUnserved()
+    {
+        RequireQuic();
+
+        using var clientCertificate = CreateClientCertificate();
+
+        var served = 0;
+
+        var app = Inline.Create().Get(() => Interlocked.Increment(ref served));
+
+        // the chain check lets the client through, so it is the validator that turns it away
+        var validator = new RefusingValidator(clientCertificate.ExportCertificatePem());
+
+        await using var server = await ServerAsync(app, validator, HttpVersion.Version30);
+
+        using var client = CreateClient(HttpVersion.Version30, clientCertificate);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetStringAsync(server.Url));
+
+        Assert.IsNotNull(validator.Given, "The validator was not asked");
+        Assert.AreEqual(IntPtr.Zero, validator.Given.Handle, "The refused client's certificate was not disposed");
+        Assert.AreEqual(0, served, "The refused client was served");
+    }
+
+    [IoxideTestMethod]
+    public async Task TestAValidatorThatThrowsOverHttp3EndsTheConnectionAndIsReported()
+    {
+        RequireQuic();
+
+        using var clientCertificate = CreateClientCertificate();
+
+        var served = 0;
+
+        var app = Inline.Create().Get(() => Interlocked.Increment(ref served));
+
+        var server = await ServerAsync(app, new RefusingValidator(clientCertificate.ExportCertificatePem(), throws: true), HttpVersion.Version30);
+
+        // The server stops inside the capture, so whatever its reactor reports is in.
+        var stderr = await IoxideStandardError.CaptureAsync(async () =>
+        {
+            await using (server)
+            {
+                using var client = CreateClient(HttpVersion.Version30, clientCertificate);
+
+                // a connection left open would keep the client waiting until its timeout, which is no HttpRequestException
+                await Assert.ThrowsAsync<HttpRequestException>(() => client.GetStringAsync(server.Url));
+            }
+        });
+
+        Assert.Contains(RefusingValidator.Failure, stderr, "The validator's fault was not reported");
+        Assert.AreEqual(0, served, "A client whose validation failed was served");
+    }
+
+    [IoxideTestMethod]
+    [DataRow("1.1")]
+    [DataRow("2.0")]
+    [DataRow("3.0")]
+    public async Task TestTheClientCertificateIsDisposedWithItsConnection(string version)
+    {
+        var httpVersion = Version.Parse(version);
+
+        if (httpVersion == HttpVersion.Version30)
+        {
+            RequireQuic();
+        }
+
+        using var clientCertificate = CreateClientCertificate();
+
+        X509Certificate? seen = null;
+
+        var app = Inline.Create().Get((IRequest r) =>
+        {
+            seen = r.Client.Certificate;
+            return "seen";
+        });
+
+        await using var server = await ServerAsync(app, new AnchoredValidator(clientCertificate.ExportCertificatePem()), httpVersion);
+
+        using (var client = CreateClient(httpVersion, clientCertificate))
+        {
+            Assert.AreEqual("seen", await client.GetStringAsync(server.Url));
+        }
+
+        Assert.IsNotNull(seen, "The request was given no certificate");
+
+        // disposing the client closed the connection, which the server notices a moment later
+        await AssertDisposedAsync(seen, "The certificate outlived its connection");
+    }
+
+    [IoxideTestMethod]
+    [DataRow("2.0")]
+    [DataRow("3.0")]
+    public async Task TestARequestThatOutlivesItsConnectionKeepsTheCertificate(string version)
+    {
+        var httpVersion = Version.Parse(version);
+
+        if (httpVersion == HttpVersion.Version30)
+        {
+            RequireQuic();
+        }
+
+        using var clientCertificate = CreateClientCertificate();
+
+        var started = new TaskCompletionSource<X509Certificate?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subject = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var app = Inline.Create().Get(async (IRequest r) =>
+        {
+            var certificate = r.Client.Certificate;
+
+            started.SetResult(certificate);
+
+            await release.Task;
+
+            try
+            {
+                subject.SetResult(certificate?.Subject ?? "none");
+            }
+            catch (Exception e)
+            {
+                subject.SetException(e);
+            }
+
+            return "late";
+        });
+
+        await using var server = await ServerAsync(app, new AnchoredValidator(clientCertificate.ExportCertificatePem()), httpVersion);
+
+        var client = CreateClient(httpVersion, clientCertificate);
+
+        var pending = client.GetStringAsync(server.Url);
+
+        var seen = await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.IsNotNull(seen, "The request was given no certificate");
+
+        // the connection ends under the running handler
+        client.Dispose();
+
+        await Assert.ThrowsAsync<Exception>(() => pending);
+
+        await Task.Delay(1000);
+
+        release.SetResult();
+
+        Assert.AreEqual("CN=genhttp-client", await subject.Task.WaitAsync(TimeSpan.FromSeconds(10)), "The handler could not read its certificate");
+
+        await AssertDisposedAsync(seen, "The certificate outlived the last request that held it");
+    }
+
     // Completes a handshake, and expects the connection to end without an answer.
     private static async Task AssertRefusedAsync(ushort port, X509Certificate2? clientCertificate = null)
     {
@@ -208,9 +379,92 @@ public sealed class ClientCertificateTests
         return GC.GetTotalMemory(forceFullCollection: true);
     }
 
+    private static void RequireQuic()
+    {
+        if (!QuicConnection.IsSupported)
+        {
+            Assert.Inconclusive("QUIC is not supported on this machine (msquic missing).");
+        }
+    }
+
+    // A self-signed client certificate, which the validators here name as their own anchor.
+    private static X509Certificate2 CreateClientCertificate()
+    {
+        using var key = RSA.Create(2048);
+
+        var request = new CertificateRequest("CN=genhttp-client", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+    }
+
+    // HTTP/3 alone, or the TCP transports, behind the validator given.
+    private static async Task<RunningServer> ServerAsync(IHandlerBuilder handler, ICertificateValidator validator, Version version)
+    {
+        var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
+
+        var port = (ushort)TestHost.NextPort();
+
+        var http3 = version == HttpVersion.Version30;
+
+        var host = Host.Create()
+                       .Handler(handler)
+                       .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key), certificateValidator: validator,
+                             httpProtocols: http3 ? HttpProtocols.Http3 : HttpProtocols.Http1AndHttp2);
+
+        await host.StartAsync();
+
+        // 127.0.0.1 for HTTP/3, which a loopback binding is not reachable through ::1 by (see Http3Tests).
+        return new RunningServer(host, http3 ? $"https://127.0.0.1:{port}/" : $"https://localhost:{port}/");
+    }
+
+    // Asks for exactly the version given, with the certificate given.
+    private static HttpClient CreateClient(Version version, X509Certificate2 clientCertificate)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            SslOptions = new SslClientAuthenticationOptions
+            {
+                RemoteCertificateValidationCallback = (_, _, _, _) => true,
+                ClientCertificates = [clientCertificate],
+            },
+        };
+
+        return new HttpClient(handler)
+        {
+            DefaultRequestVersion = version,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            Timeout = TimeSpan.FromSeconds(10),
+        };
+    }
+
+    // A disposed certificate has no handle left.
+    private static async Task AssertDisposedAsync(X509Certificate certificate, string message)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        while (certificate.Handle != IntPtr.Zero)
+        {
+            if (timeout.IsCancellationRequested)
+            {
+                Assert.Fail(message);
+            }
+
+            await Task.Delay(50);
+        }
+    }
+
+    private sealed class RunningServer(IServerHost host, string url) : IAsyncDisposable
+    {
+        public string Url => url;
+
+        public async ValueTask DisposeAsync() => await host.StopAsync();
+    }
+
     /// <summary>Refuses whatever it is given, or throws; with an anchor, asks for a certificate checked against it.</summary>
     private sealed class RefusingValidator(string? clientCaPem, bool throws = false) : IMutualTlsValidator
     {
+        public const string Failure = "The validator failed";
+
         public X509Certificate? Given { get; private set; }
 
         public bool RequireCertificate => clientCaPem != null;
@@ -222,7 +476,7 @@ public sealed class ClientCertificateTests
         public bool Validate(X509Certificate? certificate, X509Chain? chain, SslPolicyErrors policyErrors)
         {
             Given = certificate;
-            return throws ? throw new InvalidOperationException("The validator failed") : false;
+            return throws ? throw new InvalidOperationException(Failure) : false;
         }
     }
 

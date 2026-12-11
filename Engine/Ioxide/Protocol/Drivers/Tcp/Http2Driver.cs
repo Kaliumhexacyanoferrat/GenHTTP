@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using System.Net;
-using System.Security.Cryptography.X509Certificates;
 
 using GenHTTP.Api.Infrastructure;
 using GenHTTP.Api.Protocol;
@@ -24,15 +23,18 @@ internal static class Http2Driver
     // body reader is what makes ioxide stream the request body instead of assembling it first.
     // The response is written on the connection's host, which follows the connection wherever it is.
     internal static Task RunAsync(IServer server, IEndPoint endPoint, IDuplexPipe pipe, Http2Options options,
-        IPAddress? remoteAddress, bool secure, IoRingHost host, X509Certificate? clientCertificate)
+        IPAddress? remoteAddress, bool secure, IoRingHost host, PeerCertificate? clientCertificate)
         => new Http2Connection(pipe, options)
             .RunAsync((request, body, writer) => DispatchAsync(server, endPoint, request, body, writer, remoteAddress, secure, host, clientCertificate));
 
     // Maps one stream's request, and runs it through the dispatch HTTP/2 and HTTP/3 share.
     private static async ValueTask DispatchAsync(IServer server, IEndPoint endPoint, Http2Request request,
         Http2BodyReader body, Http2ResponseWriter writer, IPAddress? remoteAddress, bool secure, IoRingHost host,
-        X509Certificate? clientCertificate)
+        PeerCertificate? clientCertificate)
     {
+        // The handler may still run once the connection has ended.
+        using var hold = clientCertificate?.Hold();
+
         StreamedRequest? mapped = null;
 
         try
@@ -48,7 +50,7 @@ internal static class Http2Driver
             }
 
             mapped.Apply(server, endPoint, request.Method, request.Path, request.Authority,
-                request.HasBody, body.ReadAsync, remoteAddress, HttpProtocol.Http2, secure, clientCertificate);
+                request.HasBody, body.ReadAsync, remoteAddress, HttpProtocol.Http2, secure, clientCertificate?.Certificate);
 
             await StreamedDriver.DispatchAsync(server, mapped, new Writer(writer), headRequest, "HTTP/2", host);
         }
