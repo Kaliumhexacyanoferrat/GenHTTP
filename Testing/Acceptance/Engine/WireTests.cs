@@ -110,7 +110,7 @@ public class WireTests : WireTest
     {
         if (engine == ServerEngine.Internal)
         {
-            Assert.Inconclusive("Internal answers an HTTP/1.0 request as it would an HTTP/1.1 one (#991).");
+            Assert.Inconclusive("Internal answers an HTTP/1.0 request as it would an HTTP/1.1 one (#1001).");
         }
 
         await using var host = await TestHost.RunAsync(Content.From(Resource.FromString("Hello World!")), engine: engine);
@@ -145,7 +145,7 @@ public class WireTests : WireTest
     {
         if (engine == ServerEngine.Internal)
         {
-            Assert.Inconclusive("Internal answers an HTTP/1.0 request as it would an HTTP/1.1 one (#991).");
+            Assert.Inconclusive("Internal answers an HTTP/1.0 request as it would an HTTP/1.1 one (#1001).");
         }
 
         var handler = Inline.Create().Get((IRequest request) => request.Respond().Content(new UnknownLengthContent()).Build());
@@ -180,7 +180,7 @@ public class WireTests : WireTest
     {
         if (engine == ServerEngine.Internal)
         {
-            Assert.Inconclusive("Internal answers an HTTP/1.0 request as it would an HTTP/1.1 one (#991).");
+            Assert.Inconclusive("Internal answers an HTTP/1.0 request as it would an HTTP/1.1 one (#1001).");
         }
 
         var handler = Inline.Create().Get((IRequest request) => request.Respond().Content(new UnknownLengthContent()).Build());
