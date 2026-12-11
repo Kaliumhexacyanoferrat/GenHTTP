@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Quic;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -26,6 +27,7 @@ namespace GenHTTP.Testing.Acceptance.Engine.Ioxide;
 /// and QUIC alike, and for as long as a request that was given it still runs; and the warning a client turned away gets.
 /// </summary>
 [TestClass]
+[SupportedOSPlatform("linux")]
 public sealed class ClientCertificateTests
 {
 
@@ -140,9 +142,7 @@ public sealed class ClientCertificateTests
 
         await using var server = await ServerAsync(app, validator, HttpVersion.Version30);
 
-        using var client = CreateClient(HttpVersion.Version30, clientCertificate);
-
-        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetStringAsync(server.Url));
+        Assert.AreEqual(0x10bL, await AssertRefusedOverHttp3Async(server.Port, clientCertificate), "Not closed with H3_REQUEST_REJECTED");
 
         Assert.IsNotNull(validator.Given, "The validator was not asked");
         Assert.AreEqual(IntPtr.Zero, validator.Given.Handle, "The refused client's certificate was not disposed");
@@ -453,6 +453,65 @@ public sealed class ClientCertificateTests
         }
 
         Assert.AreEqual(0, answered, "The refused client was answered");
+    }
+
+    // Sends a request as the client's first and only stream, so the server has it in hand before the validator rules, and
+    // expects the connection to end without an answer; returns the HTTP/3 error code it was closed with.
+    private static async Task<long?> AssertRefusedOverHttp3Async(ushort port, X509Certificate2 clientCertificate)
+    {
+        var options = new QuicClientConnectionOptions
+        {
+            RemoteEndPoint = new IPEndPoint(IPAddress.Loopback, port),
+            // what the client ends its stream and connection with itself: H3_REQUEST_CANCELLED and H3_NO_ERROR
+            DefaultStreamErrorCode = 0x10c,
+            DefaultCloseErrorCode = 0x100,
+            // room for the server's control and QPACK streams, without which its HTTP/3 stack would end the connection itself
+            MaxInboundUnidirectionalStreams = 3,
+            ClientAuthenticationOptions = new SslClientAuthenticationOptions
+            {
+                ApplicationProtocols = [SslApplicationProtocol.Http3],
+                TargetHost = "localhost",
+                RemoteCertificateValidationCallback = (_, _, _, _) => true,
+                ClientCertificates = [clientCertificate],
+            },
+        };
+
+        // HEADERS for GET https://localhost/, in QPACK from the static table alone
+        var authority = "localhost"u8.ToArray();
+
+        byte[] fields = [0x00, 0x00, 0xD1, 0xD7, 0xC1, 0x50, (byte)authority.Length, .. authority];
+        byte[] headers = [0x01, (byte)fields.Length, .. fields];
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var buffer = new byte[256];
+        var answered = 0;
+
+        long? code = null;
+
+        try
+        {
+            await using var connection = await QuicConnection.ConnectAsync(options, timeout.Token);
+
+            await using var stream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, timeout.Token);
+
+            await stream.WriteAsync(headers, completeWrites: true, timeout.Token);
+
+            int read;
+
+            while ((read = await stream.ReadAsync(buffer, timeout.Token)) > 0)
+            {
+                answered += read;
+            }
+        }
+        catch (QuicException e)
+        {
+            code = e.ApplicationErrorCode;
+        }
+
+        Assert.AreEqual(0, answered, "The refused client was answered");
+
+        return code;
     }
 
     // The managed heap once everything that can be collected is.
