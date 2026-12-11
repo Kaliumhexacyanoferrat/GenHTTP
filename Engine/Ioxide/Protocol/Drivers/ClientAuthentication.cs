@@ -47,7 +47,7 @@ internal static class ClientAuthentication
     // stops, which ends the handshakes still running.
     internal static void LogFailure(IServer server, Exception e)
     {
-        if (!server.Running || e is ObjectDisposedException || ConnectionExceptions.IsGracefulDisconnect(e))
+        if (!server.Running || ConnectionExceptions.IsGracefulDisconnect(e))
         {
             return;
         }
