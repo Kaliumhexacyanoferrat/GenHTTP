@@ -15,6 +15,7 @@ using GenHTTP.Engine.Ioxide;
 using GenHTTP.Modules.Functional;
 
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 using Host = GenHTTP.Engine.Ioxide.Host;
 
@@ -124,10 +125,12 @@ public sealed class ClientCertificateTests
 
         var port = (ushort)TestHost.NextPort();
 
+        // Each refusal is logged; kept off the console, whose writes trail behind and would land in the next row's heap.
         var server = Host.Create(options: new EngineOptions { Reactor = new ReactorOptions { ReactorCount = 1 } })
                          .Handler(Inline.Create().Get(() => "admitted"))
                          .Bind(IPAddress.Loopback, port, new FileCertificateProvider(certificate, key),
-                               certificateValidator: new RefusingValidator(null, throws));
+                               certificateValidator: new RefusingValidator(null, throws))
+                         .Logging(NullLoggerFactory.Instance);
 
         await server.StartAsync();
 
