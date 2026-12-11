@@ -18,6 +18,9 @@
 
         <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.23.0" />
 
+        <!-- The IdentityModel packages, 8.25.0 too, pull 10.0.2, which CVE-2026-128145 affects -->
+        <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+
     </ItemGroup>
 
     <ItemGroup>
