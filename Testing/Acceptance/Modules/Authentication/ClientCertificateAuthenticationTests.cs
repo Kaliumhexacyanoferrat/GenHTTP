@@ -134,7 +134,7 @@ public class ClientCertificateAuthenticationTests
                                       .Get((IRequest request) => request.GetUser<IUser>()?.DisplayName ?? "No user")
                                       .Add(auth);
 
-        var runner = new TestHost(content.Build(), serverEngine: engine);
+        await using var runner = new TestHost(content.Build(), serverEngine: engine);
 
         var port = TestHost.NextPort();
 
