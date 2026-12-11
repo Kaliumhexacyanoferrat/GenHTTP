@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -34,7 +35,13 @@ public sealed class TlsOptionsTests
 
         try
         {
+            // The port handshakes, so the close below is the timeout's and not a port that drops every connection.
+            await IoxideCertificates.SerialAsync(port);
+
             using var client = new TcpClient();
+
+            // Started before the connect, so the server's deadline cannot have started earlier.
+            var elapsed = Stopwatch.StartNew();
 
             await client.ConnectAsync(IPAddress.Loopback, port);
 
@@ -42,6 +49,8 @@ public sealed class TlsOptionsTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
             Assert.AreEqual(0, await client.GetStream().ReadAsync(new byte[1], timeout.Token), "the server answered a client that said nothing");
+
+            Assert.IsGreaterThanOrEqualTo(400L, elapsed.ElapsedMilliseconds, "the connection was closed before its handshake could time out");
         }
         finally
         {

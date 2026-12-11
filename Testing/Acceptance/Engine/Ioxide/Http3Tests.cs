@@ -332,7 +332,11 @@ public sealed class Http3Tests
                 DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
 
-            await Assert.ThrowsAsync<HttpRequestException>(async () => await client.GetAsync($"https://127.0.0.1:{port}/ok"));
+            // Any failure to connect fails the request, so the server has to say it was its timeout.
+            var stderr = await IoxideStandardError.CaptureAsync(async () =>
+                await Assert.ThrowsAsync<HttpRequestException>(async () => await client.GetAsync($"https://127.0.0.1:{port}/ok")));
+
+            Assert.Contains("ERR_HANDSHAKE_TIMEOUT", stderr, "the request failed, but not on the server's handshake timeout");
         }
         finally
         {
