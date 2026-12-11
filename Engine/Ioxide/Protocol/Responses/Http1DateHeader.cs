@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 namespace GenHTTP.Engine.Ioxide.Protocol.Responses;
 
 /// <summary>The Date header, held per reactor and rebuilt once a second: the HTTP/1.1 line, and its value for HTTP/2 and HTTP/3.</summary>
-// Not Shared's Http1DateHeader, which formats into one static buffer - fine for a single
+// Not Shared's DateHeader, which formats into one static buffer - fine for a single
 // connection loop, a race across reactor threads.
 internal static class Http1DateHeader
 {
