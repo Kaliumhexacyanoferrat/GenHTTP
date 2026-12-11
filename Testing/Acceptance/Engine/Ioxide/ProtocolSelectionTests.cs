@@ -92,10 +92,11 @@ public sealed class ProtocolSelectionTests
     }
 
     [IoxideTestMethod]
-    [DataRow("OPTIONS / HTTP/1.0\r\n\r\n")] // HAProxy's default health check, which passes only with a Host header added
-    [DataRow("GET /ok HTTP/1.1\r\n\r\n")]
-    [DataRow("PUT /ok HTTP/1.0\r\n\r\n")] // starts as the preface does
-    public async Task TestARequestShorterThanThePrefaceIsAnswered(string request)
+    [DataRow("OPTIONS / HTTP/1.0\r\n\r\n", 0)] // HAProxy's default health check, which passes only with a Host header added
+    [DataRow("GET /ok HTTP/1.1\r\n\r\n", 0)]
+    [DataRow("PUT /ok HTTP/1.0\r\n\r\n", 0)] // starts as the preface does
+    [DataRow("PUT /ok HTTP/1.0\r\n\r\n", 1)] // "P" first, on its own, so the port has to wait for more
+    public async Task TestARequestShorterThanThePrefaceIsAnswered(string request, int split)
     {
         // The client keeps its side open, so the bytes it sent are all the port has to tell HTTP/1.x from HTTP/2 by. None
         // has the Host header GenHTTP requires, on HTTP/1.0 too: a fast 400, rather than silence until the read timeout.
@@ -107,13 +108,13 @@ public sealed class ProtocolSelectionTests
 
         try
         {
-            using var client = new TcpClient();
+            using var client = new TcpClient { NoDelay = true };
 
             await client.ConnectAsync(IPAddress.Loopback, port);
 
             var stream = client.GetStream();
 
-            await stream.WriteAsync(Encoding.ASCII.GetBytes(request));
+            await SendAsync(stream, request, split);
 
             StringAssert.StartsWith(await ReadHeadAsync(stream), "HTTP/1.1 400");
         }
@@ -191,7 +192,9 @@ public sealed class ProtocolSelectionTests
     }
 
     [IoxideTestMethod]
-    public async Task TestARequestShorterThanThePrefaceIsAnsweredOverTlsWithoutAlpn()
+    [DataRow("OPTIONS / HTTP/1.0\r\n\r\n", 0)]
+    [DataRow("PUT /ok HTTP/1.0\r\n\r\n", 1)] // "P" first, in a record of its own
+    public async Task TestARequestShorterThanThePrefaceIsAnsweredOverTlsWithoutAlpn(string request, int split)
     {
         // With no protocol agreed in the handshake, as from HAProxy's TLS health check, the decrypted bytes decide.
         var (certificate, key) = IoxideCertificates.Create("localhost", IoxideCertificates.Isolated());
@@ -204,7 +207,7 @@ public sealed class ProtocolSelectionTests
 
         try
         {
-            using var client = new TcpClient();
+            using var client = new TcpClient { NoDelay = true };
 
             await client.ConnectAsync(IPAddress.Loopback, port);
 
@@ -212,7 +215,7 @@ public sealed class ProtocolSelectionTests
 
             await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost" });
 
-            await tls.WriteAsync("OPTIONS / HTTP/1.0\r\n\r\n"u8.ToArray());
+            await SendAsync(tls, request, split);
 
             StringAssert.StartsWith(await ReadHeadAsync(tls), "HTTP/1.1 400");
         }
@@ -317,6 +320,21 @@ public sealed class ProtocolSelectionTests
         Assert.AreEqual("ok", await response.Content.ReadAsStringAsync());
 
         return response.Version;
+    }
+
+    /// <summary>Writes the request whole, or the bytes before the split first and the rest after a pause.</summary>
+    private static async Task SendAsync(Stream stream, string request, int split)
+    {
+        var bytes = Encoding.ASCII.GetBytes(request);
+
+        if (split > 0)
+        {
+            await stream.WriteAsync(bytes.AsMemory(0, split));
+
+            await Task.Delay(50); // so the server reads them on their own
+        }
+
+        await stream.WriteAsync(bytes.AsMemory(split));
     }
 
     /// <summary>What the server sends, up to the end of its first head: less if it closes first, nothing if it stays quiet.</summary>
