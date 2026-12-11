@@ -301,7 +301,7 @@ public sealed class Http3Tests
 
         var port = (ushort)TestHost.NextPort();
 
-        var options = new EngineOptions { Quic = new QuicTransportOptions { HandshakeTimeoutMs = 500 } };
+        var options = new EngineOptions { Quic = new QuicTransportOptions { HandshakeTimeoutMs = 200 } };
 
         var server = Host.Create(options: options)
                          .Handler(Layout.Create().Add("ok", Content.From(Resource.FromString("ok"))))
@@ -312,15 +312,15 @@ public sealed class Http3Tests
 
         try
         {
-            // A client that takes two seconds over the server's certificate holds its handshake open that long, which the
-            // default of 10 s would wait out.
+            // A client that takes a second over the server's certificate holds its handshake open that long, which the
+            // default of 10 s would wait out. Short, as the client retries a failed connection and holds each one again.
             using var handler = new SocketsHttpHandler
             {
                 SslOptions = new SslClientAuthenticationOptions
                 {
                     RemoteCertificateValidationCallback = (_, _, _, _) =>
                     {
-                        Thread.Sleep(TimeSpan.FromSeconds(2));
+                        Thread.Sleep(TimeSpan.FromSeconds(1));
                         return true;
                     },
                 },
