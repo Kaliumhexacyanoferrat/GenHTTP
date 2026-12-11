@@ -25,7 +25,7 @@ namespace GenHTTP.Testing.Acceptance.Engine.Ioxide;
 
 /// <summary>
 /// The certificate a client authenticated with, as the request sees it once the validator has let the client in, over TCP
-/// and QUIC alike, and for as long as a request that was given it still runs; and the warning a client turned away gets.
+/// and QUIC alike, and for as long as a request that was given it still runs; and how a client turned away is logged.
 /// </summary>
 [TestClass]
 [SupportedOSPlatform("linux")]
