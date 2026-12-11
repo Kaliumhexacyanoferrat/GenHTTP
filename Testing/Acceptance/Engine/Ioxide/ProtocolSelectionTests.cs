@@ -92,12 +92,13 @@ public sealed class ProtocolSelectionTests
     }
 
     [IoxideTestMethod]
-    [DataRow("OPTIONS / HTTP/1.0\r\n\r\n")] // HAProxy's default health check
+    [DataRow("OPTIONS / HTTP/1.0\r\n\r\n")] // HAProxy's default health check, which passes only with a Host header added
     [DataRow("GET /ok HTTP/1.1\r\n\r\n")]
     [DataRow("PUT /ok HTTP/1.0\r\n\r\n")] // starts as the preface does
     public async Task TestARequestShorterThanThePrefaceIsAnswered(string request)
     {
-        // The client keeps its side open, so the bytes it sent are all the port has to tell HTTP/1.x from HTTP/2 by.
+        // The client keeps its side open, so the bytes it sent are all the port has to tell HTTP/1.x from HTTP/2 by. None
+        // has the Host header GenHTTP requires, on HTTP/1.0 too: a fast 400, rather than silence until the read timeout.
         var port = (ushort)TestHost.NextPort();
 
         var server = Build().Bind(IPAddress.Loopback, port, HttpProtocols.Http1AndHttp2);
@@ -114,7 +115,7 @@ public sealed class ProtocolSelectionTests
 
             await stream.WriteAsync(Encoding.ASCII.GetBytes(request));
 
-            StringAssert.StartsWith(await ReadHeadAsync(stream), "HTTP/1.1 ");
+            StringAssert.StartsWith(await ReadHeadAsync(stream), "HTTP/1.1 400");
         }
         finally
         {
@@ -213,7 +214,7 @@ public sealed class ProtocolSelectionTests
 
             await tls.WriteAsync("OPTIONS / HTTP/1.0\r\n\r\n"u8.ToArray());
 
-            StringAssert.StartsWith(await ReadHeadAsync(tls), "HTTP/1.1 ");
+            StringAssert.StartsWith(await ReadHeadAsync(tls), "HTTP/1.1 400");
         }
         finally
         {
