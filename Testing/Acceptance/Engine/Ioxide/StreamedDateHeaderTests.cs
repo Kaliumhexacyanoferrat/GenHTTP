@@ -50,6 +50,10 @@ public sealed class StreamedDateHeaderTests
         => await AssertHandlerDateAsync(HttpVersion.Version20, secure: false);
 
     [IoxideTestMethod]
+    public async Task TestHttp2OverTlsKeepsTheHandlersDate()
+        => await AssertHandlerDateAsync(HttpVersion.Version20, secure: true);
+
+    [IoxideTestMethod]
     public async Task TestHttp3KeepsTheHandlersDate()
     {
         if (!QuicConnection.IsSupported)
@@ -81,8 +85,9 @@ public sealed class StreamedDateHeaderTests
 
     private static async Task AssertHandlerDateAsync(Version version, bool secure)
     {
+        // Mixed case: field names are case-insensitive, so this is still the handler's Date.
         using var response = await GetAsync(version, secure, request => request.Respond()
-                                                                                .Header("Date", HandlerDate)
+                                                                                .Header("dAtE", HandlerDate)
                                                                                 .Content("body")
                                                                                 .Build());
 
