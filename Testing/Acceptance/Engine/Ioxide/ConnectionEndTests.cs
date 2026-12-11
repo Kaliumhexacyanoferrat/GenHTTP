@@ -83,26 +83,39 @@ public sealed class ConnectionEndTests
     }
 
     [IoxideTestMethod]
-    public async Task TestARecordThatFailsToDecryptBeforeTheFirstRequestIsAnsweredWithAnAlert()
+    [DataRow("PRI * HTTP/2.0\r\n", false)] // a start of the preface keeps the engine reading for it, and that read fails
+    [DataRow("GET / HTTP/1.1\r\n", true)] // HTTP/1.1 from its first byte, so the read that fails is Http1Driver's
+    public async Task TestARecordThatFailsToDecryptBeforeTheFirstRequestIsAnsweredWithAnAlert(string start, bool reported)
     {
-        // No ALPN, so the engine reads the first bytes to tell HTTP/2's preface from HTTP/1.1: a start of the preface keeps
-        // it reading, and that read fails.
-        await using var server = await ServerAsync(Layout.Create().Build(), HttpProtocols.Http1AndHttp2);
+        // No ALPN, so the engine reads the first bytes to tell HTTP/2's preface from HTTP/1.1. The server stops inside the
+        // capture, so whatever its reactor reports is in.
+        var server = await ServerAsync(Layout.Create().Build(), HttpProtocols.Http1AndHttp2);
 
         var stderr = await IoxideStandardError.CaptureAsync(async () =>
         {
-            using var connection = await TlsConnection.OpenAsync(server.Port);
+            await using (server)
+            {
+                using var connection = await TlsConnection.OpenAsync(server.Port);
 
-            await connection.SendAsync("PRI * HTTP/2.0\r\n");
+                await connection.SendAsync(start);
 
-            await connection.SendRawAsync(UndecryptableRecord());
+                await connection.SendRawAsync(UndecryptableRecord());
 
-            var records = await connection.ReadRecordsAsync();
+                var records = await connection.ReadRecordsAsync();
 
-            CollectionAssert.AreEqual(new[] { Alert }, records, "BoringSSL's alert did not go out: the TLS pipe was never ended");
+                CollectionAssert.AreEqual(new[] { Alert }, records, "BoringSSL's alert did not go out: the TLS pipe was never ended");
+            }
         });
 
-        Assert.DoesNotContain("IOX-TCP-002", stderr);
+        if (reported)
+        {
+            // An HTTP/1.1-only port, which never reads for the preface, already reported it this way.
+            Assert.Contains("IOX-TCP-002", stderr, "Http1Driver's failed read was not reported");
+        }
+        else
+        {
+            Assert.DoesNotContain("IOX-TCP-002", stderr);
+        }
     }
 
     [IoxideTestMethod]
