@@ -164,10 +164,15 @@ public sealed class ProtocolSelectionTests
     [DataRow("PRI * HTTP/2.0\r\n\r\nSM\r\n")]
     public async Task TestPartOfThePrefaceIsNotAnsweredAsHttp1(string part)
     {
-        // The rest may still come, so the port waits for it, until the read timeout ends the connection.
+        // The rest may still come, so the port waits for it, until the read timeout ends the connection and frees the one
+        // reactor for the next client.
         var port = (ushort)TestHost.NextPort();
 
-        var options = new EngineOptions { Tcp = new TcpTransportOptions { ReadTimeoutMs = 500 } };
+        var options = new EngineOptions
+        {
+            Reactor = new ReactorOptions { ReactorCount = 1 },
+            Tcp = new TcpTransportOptions { ReadTimeoutMs = 500 },
+        };
 
         var server = Build(options).Bind(IPAddress.Loopback, port, HttpProtocols.Http1AndHttp2);
 
@@ -184,6 +189,8 @@ public sealed class ProtocolSelectionTests
             await stream.WriteAsync(Encoding.ASCII.GetBytes(part));
 
             Assert.AreEqual(string.Empty, await ReadHeadAsync(stream), "Part of the preface was answered");
+
+            Assert.AreEqual(HttpVersion.Version11, await VersionServedAsync(port, HttpVersion.Version11));
         }
         finally
         {
