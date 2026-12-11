@@ -8,10 +8,6 @@ namespace GenHTTP.Engine.Ioxide.Infrastructure;
 /// <summary>The check that no other server serves the ports already, made before the reactors bind them.</summary>
 public sealed partial class Server
 {
-    private const int SolSocket = 1;
-
-    private const int SoReuseAddr = 2;
-
     // How long a bound port is tried again before the start fails: the kernel releases a closed ring's sockets about 50 ms
     // later, so those of a server that just ended, and the QUIC sockets of one stopped in this process, outlive the stop.
     private const int ProbeWaitMs = 1_000;
@@ -71,13 +67,7 @@ public sealed partial class Server
             socket.DualMode = dualStack || endPoint.Address.IsIPv4MappedToIPv6;
         }
 
-        if (protocol == ProtocolType.Tcp)
-        {
-            // Gets past the TIME_WAIT of earlier connections, as the listeners do. Set raw, as .NET's ReuseAddress sets
-            // SO_REUSEPORT too; not for UDP, which SO_REUSEADDR alone lets share a port.
-            socket.SetRawSocketOption(SolSocket, SoReuseAddr, BitConverter.GetBytes(1));
-        }
-
+        // .NET's Bind sets SO_REUSEADDR on a TCP socket, which gets past TIME_WAIT as the listeners do, and not on a UDP one.
         socket.Bind(endPoint);
     }
 }
