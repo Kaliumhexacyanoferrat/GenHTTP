@@ -72,7 +72,7 @@ public class BindingTests
     [MultiEngineTest]
     public async Task TestDualStackByDefault(ServerEngine engine)
     {
-        await using var runner = await TestHost.RunAsync(Layout.Create());
+        await using var runner = await TestHost.RunAsync(Layout.Create(), engine: engine);
 
         Assert.IsTrue(await CanConnectAsync(IPAddress.Loopback, runner.Port));
         Assert.IsTrue(await CanConnectAsync(IPAddress.IPv6Loopback, runner.Port));
