@@ -477,7 +477,7 @@ public sealed class Http3Tests
     }
 
     // The SETTINGS frame the server's control stream opens with, one of the unidirectional streams it opens itself
-    // (RFC 9114 6.2.1, 7.2.4).
+    // (RFC 9114 6.2.1, 7.2.4). Closes the connection once read.
     [SupportedOSPlatform("linux")]
     private static async Task<Dictionary<long, long>> ReadSettingsAsync(QuicConnection connection)
     {
@@ -519,6 +519,10 @@ public sealed class Http3Tests
         }
         finally
         {
+            // With H3_NO_ERROR, before any stream goes: a critical stream closed on an open connection is an error the
+            // server reports.
+            await connection.CloseAsync(0x100);
+
             foreach (var stream in streams)
             {
                 await stream.DisposeAsync();
