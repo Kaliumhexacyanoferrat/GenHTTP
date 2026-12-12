@@ -2,8 +2,8 @@ using System.Runtime.CompilerServices;
 
 namespace GenHTTP.Engine.Ioxide.Protocol.Responses;
 
-/// <summary>The Date header, held per reactor and rebuilt once a second.</summary>
-// Not Shared's Http1DateHeader, which formats into one static buffer - fine for a single
+/// <summary>The Date header, held per reactor and rebuilt once a second: the HTTP/1.1 line, and its value for HTTP/2 and HTTP/3.</summary>
+// Not Shared's DateHeader, which formats into one static buffer - fine for a single
 // connection loop, a race across reactor threads.
 internal static class Http1DateHeader
 {
@@ -11,11 +11,15 @@ internal static class Http1DateHeader
     private static byte[]? _buffer; // "Date: " (6) + RFC1123 (29) + CRLF (2)
 
     [ThreadStatic]
-    private static int _second;
+    private static long _second;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     // The Date header, formatted at most once a second per reactor.
-    public static ReadOnlyMemory<byte> Get()
+    public static ReadOnlyMemory<byte> Get() => Get(DateTime.UtcNow);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    // The same at a given time, so a test can move the clock on.
+    internal static ReadOnlyMemory<byte> Get(DateTime now)
     {
         var buffer = _buffer;
 
@@ -25,11 +29,12 @@ internal static class Http1DateHeader
             _second = -1;
         }
 
-        var now = DateTime.UtcNow;
+        // Whole seconds: DateTime.Second repeats every minute, and a reactor idle for whole minutes would keep a stale date.
+        var second = now.Ticks / TimeSpan.TicksPerSecond;
 
-        if (now.Second != _second)
+        if (second != _second)
         {
-            _second = now.Second;
+            _second = second;
 
             "Date: "u8.CopyTo(buffer);
             now.TryFormat(buffer.AsSpan(6), out _, "r");
@@ -38,4 +43,7 @@ internal static class Http1DateHeader
 
         return buffer;
     }
+
+    // The date alone, as an HTTP/2 or HTTP/3 field value, out of the same buffer.
+    public static ReadOnlyMemory<byte> GetFieldValue() => Get().Slice(6, 29);
 }

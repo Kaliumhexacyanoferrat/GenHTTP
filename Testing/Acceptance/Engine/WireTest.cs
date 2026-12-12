@@ -42,7 +42,10 @@ public abstract class WireTest
 
         using var reader = new StreamReader(stream, leaveOpen: true);
 
-        return await reader.ReadToEndAsync();
+        // ReceiveTimeout bounds only synchronous reads, so a server that keeps the connection would hang this one.
+        using var timeout = new CancellationTokenSource(Constants.ClientTimeout);
+
+        return await reader.ReadToEndAsync(timeout.Token);
     }
 
 }

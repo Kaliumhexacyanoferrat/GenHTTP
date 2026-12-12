@@ -50,6 +50,9 @@ public sealed class RangedStream : Stream
 
     public override void Flush() => Target.Flush();
 
+    // The default would run Flush on the thread pool, and an engine whose Flush does nothing would stage the whole range.
+    public override Task FlushAsync(CancellationToken cancellationToken) => Target.FlushAsync(cancellationToken);
+
     public override void Write(byte[] buffer, int offset, int count)
     {
         if (Position > End || (Position + count) <= Start)

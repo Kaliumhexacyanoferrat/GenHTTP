@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging;
 
 namespace GenHTTP.Engine.Ioxide.Infrastructure;
 
-/// <summary>TLS termination on the TCP transports, in OpenSSL.</summary>
+/// <summary>TLS termination on the TCP transports, in BoringSSL.</summary>
 public sealed partial class Server
 {
     // The TLS options for every secure TCP port that can produce a certificate; the rest refuse their handshakes.
@@ -36,7 +36,7 @@ public sealed partial class Server
 
                 CertificatesByHost = ResolveHostCertificates(endPoint.Hosts, port),
 
-                Alpn = endPoint.Protocols.HasFlag(HttpProtocols.Http2) ? ["h2", "http/1.1"] : ["http/1.1"],
+                Alpn = ResolveAlpn(endPoint.Protocols),
 
                 ClientCaPath = endPoint.ClientCaPath,
                 ClientCaPem = endPoint.ClientCaPem,
@@ -119,7 +119,18 @@ public sealed partial class Server
         return byHost.Count > 0 ? byHost : null;
     }
 
-    // The TLS floor for one endpoint, widening rather than throwing where SslProtocols asks for something OpenSSL cannot express.
+    // What a port offers in ALPN, HTTP/2 first: only what it serves, so a client that offers none of it is told no
+    // protocol, rather than http/1.1 agreed and then HTTP/2 spoken to it.
+    private static string[] ResolveAlpn(HttpProtocols protocols)
+        => (protocols.HasFlag(HttpProtocols.Http1), protocols.HasFlag(HttpProtocols.Http2)) switch
+        {
+            (true, true) => ["h2", "http/1.1"],
+            (false, true) => ["h2"],
+            _ => ["http/1.1"],
+        };
+
+    // The TLS floor for one endpoint, widening rather than throwing where SslProtocols asks for something BoringSSL cannot express,
+    // and raised to 1.3 under TxKernelTls, which ioxide pins to TLS 1.3 and refuses to start next to a floor of 1.2.
     private TlsProtocolVersion ResolveMinProtocolVersion(SecureEndPoint endPoint)
     {
         var protocols = endPoint.SecurityConfiguration.Protocols;
@@ -127,12 +138,25 @@ public sealed partial class Server
         var tls12 = protocols.HasFlag(SslProtocols.Tls12);
         var tls13 = protocols.HasFlag(SslProtocols.Tls13);
 
+        var tls13Only = tls13 && !tls12;
+        var kernelTx = _engineOptions.Tcp.TxKernelTls;
+
         if ((protocols & ~(SslProtocols.Tls12 | SslProtocols.Tls13)) != 0)
         {
             _logger.LogWarning(
-                "Port {Port} was bound asking for a TLS version below 1.2. This engine terminates TLS in OpenSSL, whose floor is 1.2, "
+                "Port {Port} was bound asking for a TLS version below 1.2. This engine terminates TLS in BoringSSL, whose floor is 1.2, "
                 + "so those versions are not served and never were; the endpoint serves {Served}.",
-                endPoint.Port, tls13 && !tls12 ? "TLS 1.3" : "TLS 1.2 and above");
+                endPoint.Port, tls13Only || kernelTx ? "TLS 1.3" : "TLS 1.2 and above");
+        }
+
+        if (kernelTx && !tls13Only)
+        {
+            _logger.LogWarning(
+                "Port {Port} would serve TLS 1.2 without TxKernelTls, which negotiates TLS 1.3 only, so the endpoint serves TLS 1.3 "
+                + "and refuses TLS 1.2 clients. Bind it with SslProtocols.Tls13 to say so, or turn TxKernelTls off to serve TLS 1.2.",
+                endPoint.Port);
+
+            return TlsProtocolVersion.Tls13;
         }
 
         if (tls12 && !tls13)
@@ -164,20 +188,10 @@ public sealed partial class Server
             if (validator.RevocationCheck != X509RevocationMode.NoCheck)
             {
                 _logger.LogWarning(
-                    "The validator on port {Port} asks for {Mode} revocation checking, which this engine does not perform - neither OpenSSL "
+                    "The validator on port {Port} asks for {Mode} revocation checking, which this engine does not perform - neither BoringSSL "
                     + "nor ngtcp2 is given a CRL or an OCSP responder here, so a revoked client certificate is accepted until it expires. "
                     + "Use short-lived certificates, or check the peer in ICertificateValidator.Validate against your own source of truth.",
                     endPoint.Port, validator.RevocationCheck);
-            }
-
-            if (endPoint.Protocols.HasFlag(HttpProtocols.Http3))
-            {
-                _logger.LogWarning(
-                    "Port {Port} serves HTTP/3 with a certificate validator. Validate runs on the TCP transports, where OpenSSL hands over the "
-                    + "peer certificate, but NOT over QUIC: ngtcp2 exposes only the peer's subject and common name, so there is no certificate "
-                    + "to hand it. An HTTP/3 client is admitted on the chain check and RequireCertificate alone. Keep the two transports on "
-                    + "separate ports if that difference matters.",
-                    endPoint.Port);
             }
         }
     }

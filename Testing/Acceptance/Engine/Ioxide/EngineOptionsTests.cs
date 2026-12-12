@@ -88,6 +88,23 @@ public sealed class EngineOptionsTests
     }
 
     [IoxideTestMethod]
+    public async Task TestEveryEndpointSharesOneAddress()
+    {
+        // ioxide binds one address for all of a server's listeners, so a second binding naming another would be
+        // listening where it did not ask to.
+        var first = (ushort)TestHost.NextPort();
+        var second = (ushort)TestHost.NextPort();
+
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () =>
+        {
+            var server = Build().Bind(IPAddress.Loopback, first)
+                                .Bind(IPAddress.Parse("127.0.0.2"), second);
+
+            await server.StartAsync();
+        });
+    }
+
+    [IoxideTestMethod]
     public async Task TestAPortMustServeSomething()
     {
         var port = (ushort)TestHost.NextPort();

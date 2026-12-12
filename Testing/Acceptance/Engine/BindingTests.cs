@@ -31,12 +31,15 @@ public class BindingTests
         Assert.IsTrue(await CanConnectAsync(IPAddress.IPv6Loopback, runner.Port));
     }
 
-    // Kestrel-only: Kestrel's socket transport binds IPv6Any without forcing IPV6_V6ONLY,
+    // Not on Kestrel: Kestrel's socket transport binds IPv6Any without forcing IPV6_V6ONLY,
     // so a request against the IPv4 loopback still connects even with dualStack = false.
     [TestMethod]
-    public async Task TestAnyIPv6NoDualStack()
+    [MultiEngineTest]
+    public async Task TestAnyIPv6NoDualStack(ServerEngine engine)
     {
-        await using var runner = await RunWith(IPAddress.IPv6Any, false, ServerEngine.Internal);
+        if (engine == ServerEngine.Kestrel) return;
+
+        await using var runner = await RunWith(IPAddress.IPv6Any, false, engine);
 
         Assert.IsFalse(await CanConnectAsync(IPAddress.Loopback, runner.Port));
         Assert.IsTrue(await CanConnectAsync(IPAddress.IPv6Loopback, runner.Port));
@@ -54,9 +57,22 @@ public class BindingTests
 
     [TestMethod]
     [MultiEngineTest]
+    public async Task TestLoopbackBindingIsNotReachableOnOtherAddresses(ServerEngine engine)
+    {
+        await using var runner = await RunWith(IPAddress.Loopback, true, engine);
+
+        Assert.IsTrue(await CanConnectAsync(IPAddress.Loopback, runner.Port));
+
+        // another address of this machine (all of 127.0.0.0/8 is loopback on Linux), which a listener
+        // bound to 127.0.0.1 does not accept on - unlike one bound to every interface
+        Assert.IsFalse(await CanConnectAsync(IPAddress.Parse("127.0.0.2"), runner.Port), "the port is open on more than the bound address");
+    }
+
+    [TestMethod]
+    [MultiEngineTest]
     public async Task TestDualStackByDefault(ServerEngine engine)
     {
-        await using var runner = await TestHost.RunAsync(Layout.Create());
+        await using var runner = await TestHost.RunAsync(Layout.Create(), engine: engine);
 
         Assert.IsTrue(await CanConnectAsync(IPAddress.Loopback, runner.Port));
         Assert.IsTrue(await CanConnectAsync(IPAddress.IPv6Loopback, runner.Port));

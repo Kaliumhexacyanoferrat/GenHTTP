@@ -37,7 +37,7 @@ public sealed class ResponseHandler
 
             if (ResponseSerializer.ShouldSendBody(request, response, headRequest))
             {
-                await WriteBodyAsync(response);
+                await WriteBodyAsync(response, version);
             }
 
             return true;
@@ -61,7 +61,7 @@ public sealed class ResponseHandler
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private async ValueTask WriteBodyAsync(IResponse response)
+    private async ValueTask WriteBodyAsync(IResponse response, HttpProtocol version)
     {
         var content = response.Content;
 
@@ -72,7 +72,8 @@ public sealed class ResponseHandler
 
         var length = content.Length;
 
-        if (length is null && response.Mode != Connection.Upgrade)
+        // HTTP/1.0 has no chunked coding, so the head announces none and the end of the connection ends the body.
+        if (length is null && response.Mode != Connection.Upgrade && version != HttpProtocol.Http10)
         {
             await WriteChunked(content);
         }
