@@ -32,52 +32,26 @@ public sealed class ErrorSentry<T> : IConcern where T : Exception
 
     public ValueTask PrepareAsync(IServer server) => Content.PrepareAsync(server);
 
-    public ValueTask<IResponse?> HandleAsync(IRequest request)
+    public async ValueTask<IResponse?> HandleAsync(IRequest request)
     {
         var eagerRequired = request.HasBody;
-        
+
         var eagerAccepted = (eagerRequired) ? request.Header.Headers.GetEntry(KnownHeaders.Accept) : null;
 
         try
         {
-            var responseTask = Content.HandleAsync(request);
-
-            if (!responseTask.IsCompletedSuccessfully)
-            {
-                return HandleAsyncSlow(responseTask, request, GetAccepted(request, eagerRequired, eagerAccepted));
-            }
-
-            var response = responseTask.Result;
+            var response = await Content.HandleAsync(request);
 
             if (response is null)
             {
-                return ErrorHandler.GetNotFound(request, Content, GetAccepted(request, eagerRequired, eagerAccepted));
-            }
-
-            return new ValueTask<IResponse?>(response);
-        }
-        catch (T e)
-        {
-            return ErrorHandler.Map(request, Content, e, GetAccepted(request, eagerRequired, eagerAccepted));
-        }
-    }
-    
-    private async ValueTask<IResponse?> HandleAsyncSlow(ValueTask<IResponse?> pending, IRequest request, ByteString? accepted)
-    {
-        try
-        {
-            var response = await pending;
-
-            if (response is null)
-            {
-                return await ErrorHandler.GetNotFound(request, Content, accepted);
+                return await ErrorHandler.GetNotFound(request, Content, GetAccepted(request, eagerRequired, eagerAccepted));
             }
 
             return response;
         }
         catch (T e)
         {
-            return await ErrorHandler.Map(request, Content, e, accepted);
+            return await ErrorHandler.Map(request, Content, e, GetAccepted(request, eagerRequired, eagerAccepted));
         }
     }
     
